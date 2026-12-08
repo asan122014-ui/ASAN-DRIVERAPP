@@ -51,11 +51,13 @@ test("identical retries reuse the saved request without another map call", async
 
 test("Office weekly and named riders, and Tuition new-child details, use the same queue", async () => {
   const { hooks } = fixture();
-  const office = await withFare({ ...request, mode: "office", period: "weekly", rider: "other", riderName: "Test Rider", direction: "one-way" });
+  const office = await withFare({ ...request, mode: "office", period: "weekly", rider: "other", riderName: "Test Rider", riderPhone: "98765 43210", direction: "one-way" });
   const child = await withFare({ ...request, rider: "new-child", riderName: "Test Child", riderAge: 8 });
   const a = await submitCommuteRequest(office, "owner", hooks);
   const b = await submitCommuteRequest(child, "owner", hooks);
   assert.equal(a.request.commute.mode, "office");
+  assert.equal(a.request.commute.riderPhone, "+919876543210");
+  assert.equal(b.request.commute.riderPhone, undefined);
   assert.equal(a.request.commute.returnTime, null);
   assert.equal(b.request.commute.riderName, "Test Child");
   assert.equal(b.request.commute.riderAge, 8);
@@ -69,5 +71,8 @@ test("rejects foreign children, invalid ages and mismatched fares without writin
   await assert.rejects(submitCommuteRequest({ ...input, rider: "new-child", riderName: "Test Child", riderAge: 18 }, "owner", hooks), { status: 400 });
   await assert.rejects(submitCommuteRequest({ ...input, reviewedTotalPaise: 1 }, "owner", hooks), (error) => error.status === 409 && error.data.quote.total > 1);
   await assert.rejects(submitCommuteRequest({ ...input, rider: "me" }, "owner", hooks), { status: 400 });
+  const office = await withFare({ ...request, mode: "office", period: "weekly", rider: "other", riderName: "Test Rider" });
+  await assert.rejects(submitCommuteRequest({ ...office, riderPhone: "123" }, "owner", hooks), { status: 400 });
+  await assert.rejects(submitCommuteRequest(office, "owner", hooks), { status: 400 });
   assert.equal(records.size, 0);
 });

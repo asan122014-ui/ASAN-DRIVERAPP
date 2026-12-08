@@ -9,6 +9,15 @@ export class CommuteRequestError extends Error {
   }
 }
 
+function normalizeRiderPhone(input) {
+  if (typeof input !== "string" || input.length > 32) return "";
+  const compact = input.trim().replace(/[ ()\u00A0\u202F-]/g, "");
+  if (/^[1-9]\d{9}$/.test(compact)) return "+91" + compact;
+  if (/^91[1-9]\d{9}$/.test(compact)) return "+" + compact;
+  if (/^0[1-9]\d{9}$/.test(compact)) return "+91" + compact.slice(1);
+  return /^\+[1-9]\d{7,14}$/.test(compact) ? compact : "";
+}
+
 const timePattern = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
 const isTime = (value) => typeof value === "string" && timePattern.test(value);
 const week = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
@@ -26,6 +35,8 @@ export async function submitCommuteRequest(input, parentId, { findChild, findReq
   if (["new-child", "other"].includes(body.rider) && (!riderName || riderName.length > 100 || /[\r\n]/.test(riderName))) {
     throw new CommuteRequestError(400, "Enter a valid rider name.");
   }
+  const riderPhone = body.rider === "other" ? normalizeRiderPhone(body.riderPhone) : "";
+  if (body.rider === "other" && !riderPhone) throw new CommuteRequestError(400, "Enter a valid rider phone number.");
   const riderAge = body.rider === "new-child" ? body.riderAge : null;
   if (body.rider === "new-child" && (!Number.isInteger(riderAge) || riderAge < 1 || riderAge > 17)) {
     throw new CommuteRequestError(400, "Enter the child’s age (1 to 17).");
@@ -54,7 +65,7 @@ export async function submitCommuteRequest(input, parentId, { findChild, findReq
   const points = [intent.pickupCoordinates, intent.dropoffCoordinates].map((point) => [point?.lat, point?.lng]);
   const key = createHash("sha256").update(JSON.stringify([
     intent.mode, String(parentId), intent.rider, intent.childId, ...points, intent.startDate,
-    days, intent.period, intent.riderName.toLowerCase(), intent.riderAge, intent.direction, intent.vehicleType, intent.pickupTime, intent.returnTime,
+    days, intent.period, intent.riderName.toLowerCase(), ...(riderPhone ? [riderPhone] : []), intent.riderAge, intent.direction, intent.vehicleType, intent.pickupTime, intent.returnTime,
   ])).digest("hex").slice(0, 24);
   const existing = await findRequest(key, parentId);
   if (existing) return { request: existing, created: false };
@@ -64,7 +75,7 @@ export async function submitCommuteRequest(input, parentId, { findChild, findReq
     throw new CommuteRequestError(409, "The fare changed. Review the new estimate before sending.", estimate);
   }
   const details = {
-    mode: intent.mode, period: intent.period, rider: intent.rider, riderName, riderAge, pickup, destination,
+    mode: intent.mode, period: intent.period, rider: intent.rider, riderName, riderAge, ...(riderPhone ? { riderPhone } : {}), pickup, destination,
     pickupCoordinates: { lat: intent.pickupCoordinates.lat, lng: intent.pickupCoordinates.lng },
     dropoffCoordinates: { lat: intent.dropoffCoordinates.lat, lng: intent.dropoffCoordinates.lng },
     startDate: estimate.startDate, lastDate: estimate.lastDate, days, workingDays: estimate.workingDays,
