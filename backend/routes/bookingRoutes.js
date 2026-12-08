@@ -1,4 +1,4 @@
-import { listParentCommuteRequests } from "../services/parentCommuteTracker.js";
+import { listParentCommuteRequests, deletePendingCommuteRequest } from "../services/parentCommuteTracker.js";
 import { requireIndividualParent } from '../institute/workflowPolicy.js';
 import { removeCancelledBookingChildren } from "../services/cancelledBookingChildren.js";
 import { notifyBookingStatus } from "../services/bookingNotifications.js";
@@ -104,6 +104,19 @@ router.get("/commute-requests", verifyParent, requireIndividualParent, async (re
     return res.json({ success: true, data });
   } catch {
     return res.status(500).json({ success: false, message: "Unable to load your ride requests. Try again." });
+  }
+});
+
+router.delete("/commute-requests/:id", verifyParent, requireIndividualParent, async (req, res) => {
+  res.set("Cache-Control", "private, no-store");
+  try {
+    const removed = await deletePendingCommuteRequest(DriverRequest, req.parent._id, req.params.id, req.query.version);
+    if (removed === null) return res.status(400).json({ success: false, message: "Refresh your requests and try again." });
+    if (!removed) return res.status(409).json({ success: false, message: "This request is no longer pending or has already been removed." });
+    req.app.get("io")?.to("admin").emit("booking_request_cancelled", { requestId: req.params.id });
+    return res.json({ success: true, message: "Request cancelled and deleted." });
+  } catch {
+    return res.status(500).json({ success: false, message: "Unable to confirm cancellation. Refresh your requests and try again." });
   }
 });
 
