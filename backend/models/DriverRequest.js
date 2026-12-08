@@ -62,9 +62,21 @@ const driverRequestSchema =
 
       requestType: {
         type: String,
-        enum: ["existing_driver", "new_driver", "legacy"],
+        enum: ["existing_driver", "new_driver", "legacy", "commute"],
         default: "legacy",
         index: true,
+      },
+
+      commute: {
+        type: new mongoose.Schema({
+          mode: String, period: String, rider: String, riderName: String, riderAge: Number, pickup: String, destination: String,
+          pickupCoordinates: { lat: Number, lng: Number },
+          dropoffCoordinates: { lat: Number, lng: Number },
+          startDate: String, lastDate: String, days: [String], workingDays: Number,
+          direction: String, vehicleType: String, pickupTime: String, returnTime: String,
+          distanceMeters: Number, estimatedTotal: Number,
+        }, { _id: false }),
+        default: undefined,
       },
 
       requestedDriverId: {

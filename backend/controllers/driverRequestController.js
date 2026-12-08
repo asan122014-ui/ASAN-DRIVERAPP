@@ -1,6 +1,7 @@
 import { expireAdminOffers } from "../services/adminOfferExpiry.js";
 import { dispatchSelectedDriverOffer } from "../services/bookingMatchingService.js";
 import mongoose from "mongoose";
+import { notifyBookingStatus } from "../services/bookingNotifications.js";
 
 import DriverRequest from "../models/DriverRequest.js";
 import Parent from "../models/Parent.js";
@@ -675,6 +676,7 @@ export const createRequest =
 
       const existingRequest =
         await DriverRequest.findOne({
+          requestType: { $ne: "commute" },
           parentId:
             parent._id,
 
@@ -879,7 +881,7 @@ export const getAllRequests =
           [];
 
         const booking = request.bookingId;
-        const pickup = booking?.route?.pickupCoordinates;
+        const pickup = request.commute?.pickupCoordinates ?? booking?.route?.pickupCoordinates;
         const parentCoordinates = Array.isArray(parent.homeLocation?.coordinates)
           ? parent.homeLocation.coordinates
           : null;
@@ -1098,7 +1100,27 @@ export const assignDriver =
          TRANSACTION
       =================================================== */
 
-      const bookingRequest = await DriverRequest.findById(id).select("bookingId");
+            const bookingRequest = await DriverRequest.findById(id).select("bookingId requestType");
+      if (bookingRequest?.requestType === "commute") {
+        if (req.body?.driverConfirmed !== true) throw createHttpError(400, "Confirm the driver agreed to this ride before matching.");
+        const driver = await Driver.findOne({ driverId: normalizedDriverId, status: "approved", accountSource: { $ne: "institute" } }).select("driverId");
+        if (!driver) throw createHttpError(404, "Approved driver not found.");
+        const request = await DriverRequest.findOneAndUpdate(
+          { _id: id, requestType: "commute", status: "Pending" },
+          { $set: { status: "Assigned", matchingStatus: "Accepted", assignedDriverId: driver.driverId, assignedAt: new Date() } },
+          { new: true }
+        );
+        if (!request) throw createHttpError(409, "This ride request is no longer pending.");
+        // A commute match must never assign a school driver or create a payment.
+        const io = req.app.get("io");
+        io?.to("admin").emit("driver_request_updated", { requestId: String(request._id), status: "Assigned" });
+        await notifyBookingStatus({
+          parent: request.parentId, recipientType: "parent", title: "Driver found for your ride",
+          message: "A driver has agreed to your ride request. Our team will contact you with the next steps.",
+          type: "general", notificationKey: "COMMUTE_DRIVER_FOUND", meta: { requestId: String(request._id) },
+        }, io);
+        return res.json({ success: true, message: "Driver match recorded. The parent can see the update in Notifications.", data: request });
+      }
       if (bookingRequest?.bookingId) {
         const result = await dispatchSelectedDriverOffer({ requestId: id, driverId: normalizedDriverId, io: req.app.get("io") });
         return res.json({ success: true, message: "Ride request sent to the driver. Waiting for acceptance.", data: result.request });
@@ -1621,6 +1643,15 @@ export const rejectDriverRequest =
           "io"
         );
 
+      if (rejectedRequest.requestType === "commute") {
+        await notifyBookingStatus({
+          parent: rejectedParent._id, recipientType: "parent", title: "Ride request update",
+          message: "We couldn’t match this ride request with a driver. Contact support for help.",
+          type: "general", notificationKey: "COMMUTE_REQUEST_CLOSED", meta: { requestId: String(rejectedRequest._id) },
+        }, io);
+        io?.to("admin").emit("driver_request_updated", { requestId: String(rejectedRequest._id), status: "Rejected" });
+        return res.json({ success: true, message: "Ride request closed.", data: rejectedRequest });
+      }
       await sendParentRequestNotification({
         parent:
           rejectedParent,

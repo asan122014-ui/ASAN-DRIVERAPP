@@ -2,6 +2,7 @@ import { requireIndividualParent } from '../institute/workflowPolicy.js';
 import { removeCancelledBookingChildren } from "../services/cancelledBookingChildren.js";
 import { notifyBookingStatus } from "../services/bookingNotifications.js";
 import express from "express";
+import { submitCommuteRequest, CommuteRequestError } from "../services/commuteRequest.js";
 import { rateLimit } from "express-rate-limit";
 import { calculateCommuteQuote, CommuteQuoteInputError } from "../services/commuteQuote.js";
 import { overlappingBookingChildren } from "../services/bookingChildOverlap.js";
@@ -81,6 +82,55 @@ router.post("/commute-quote", verifyParent, requireIndividualParent, commuteQuot
       return res.status(503).json({ success: false, message: "Couldn't calculate the driving route. Check your pins and try again." });
     }
     return res.status(500).json({ success: false, message: "Unable to calculate the fare. Please try again." });
+  }
+});
+
+const commuteRequestLimit = rateLimit({
+  windowMs: 60_000, limit: 6, keyGenerator: (req) => String(req.parent._id),
+  standardHeaders: "draft-7", legacyHeaders: false,
+  message: { success: false, message: "Too many requests. Try again in a minute." },
+});
+
+router.get("/commute-request/availability", verifyParent, requireIndividualParent, (_req, res) =>
+  res.json({ success: true, data: { available: true } })
+);
+
+router.post("/commute-request", verifyParent, requireIndividualParent, commuteRequestLimit, async (req, res) => {
+  const parentId = req.parent._id;
+  const findRequest = (id, owner) => DriverRequest.findOne({ _id: id, parentId: owner, requestType: "commute" }).select("_id status").lean();
+  try {
+    const { request, created } = await submitCommuteRequest(req.body, parentId, {
+      findChild: (id, owner) => Child.findOne({ _id: id, parentId: owner }).select("_id").lean(),
+      findRequest,
+      getRoute: getTrafficRoute,
+      persist: async (record) => {
+        try {
+          return { request: await DriverRequest.create(record), created: true };
+        } catch (error) {
+          if (error.code !== 11000) throw error;
+          const existing = await findRequest(record._id, parentId);
+          if (!existing) throw error;
+          return { request: existing, created: false };
+        }
+      },
+    });
+    if (created) {
+      req.app.get("io")?.to("admin").emit("driver_request_created", { requestId: String(request._id) });
+      await notifyBookingStatus({
+        parent: parentId, recipientType: "parent", title: "Ride request sent",
+        message: "We’ll let you know when we find a driver.",
+        type: "general", notificationKey: "COMMUTE_REQUEST_SUBMITTED", meta: { requestId: String(request._id) },
+      }, req.app.get("io"));
+    }
+    return res.status(created ? 201 : 200).json({ success: true, data: { requestId: String(request._id), status: request.status } });
+  } catch (error) {
+    if (error instanceof CommuteRequestError) return res.status(error.status).json({ success: false, message: error.message, data: error.data });
+    if (error instanceof CommuteQuoteInputError) return res.status(400).json({ success: false, message: error.message });
+    console.error("COMMUTE REQUEST ERROR", error.code || error.name);
+    const isRouteError = ["MAPS_ROUTE_UNAVAILABLE", "INVALID_ROUTE_COORDINATES"].includes(error.code);
+    return res.status(isRouteError ? 503 : 500).json({ success: false, message: isRouteError
+      ? "Couldn't verify the driving route. Check your pins and try again."
+      : "Couldn't send the ride request. Please try again." });
   }
 });
 
