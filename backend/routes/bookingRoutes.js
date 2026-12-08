@@ -2,6 +2,8 @@ import { requireIndividualParent } from '../institute/workflowPolicy.js';
 import { removeCancelledBookingChildren } from "../services/cancelledBookingChildren.js";
 import { notifyBookingStatus } from "../services/bookingNotifications.js";
 import express from "express";
+import { rateLimit } from "express-rate-limit";
+import { calculateCommuteQuote, CommuteQuoteInputError } from "../services/commuteQuote.js";
 import { overlappingBookingChildren } from "../services/bookingChildOverlap.js";
 import mongoose from "mongoose";
 import Booking from "../models/Booking.js";
@@ -55,6 +57,30 @@ router.post("/route-estimate", verifyParent, requireIndividualParent, async (req
     console.error("BOOKING ROUTE ESTIMATE ERROR", error.message);
     const status = error.code === "INVALID_ROUTE_COORDINATES" ? 400 : 503;
     return res.status(status).json({ success: false, message: status === 400 ? error.message : error.publicMessage || "Accurate driving distance is temporarily unavailable. Please try again shortly." });
+  }
+});
+
+
+const commuteQuoteLimit = rateLimit({
+  windowMs: 60_000,
+  limit: 12,
+  keyGenerator: (req) => String(req.parent._id),
+  standardHeaders: "draft-7",
+  legacyHeaders: false,
+  message: { success: false, message: "Too many fare estimates. Try again in a minute." },
+});
+
+router.post("/commute-quote", verifyParent, requireIndividualParent, commuteQuoteLimit, async (req, res) => {
+  try {
+    const data = await calculateCommuteQuote(req.body, getTrafficRoute);
+    return res.json({ success: true, data });
+  } catch (error) {
+    if (error instanceof CommuteQuoteInputError) return res.status(400).json({ success: false, message: error.message });
+    console.error("COMMUTE QUOTE ERROR", error.code || error.name);
+    if (error.code === "MAPS_ROUTE_UNAVAILABLE" || error.code === "INVALID_ROUTE_COORDINATES") {
+      return res.status(503).json({ success: false, message: "Couldn't calculate the driving route. Check your pins and try again." });
+    }
+    return res.status(500).json({ success: false, message: "Unable to calculate the fare. Please try again." });
   }
 });
 
