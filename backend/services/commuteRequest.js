@@ -37,9 +37,12 @@ export async function submitCommuteRequest(input, parentId, { findChild, findReq
   }
   const riderPhone = body.rider === "other" ? normalizeRiderPhone(body.riderPhone) : "";
   if (body.rider === "other" && !riderPhone) throw new CommuteRequestError(400, "Enter a valid rider phone number.");
-  const riderAge = body.rider === "new-child" ? body.riderAge : null;
-  if (body.rider === "new-child" && (!Number.isInteger(riderAge) || riderAge < 1 || riderAge > 17)) {
-    throw new CommuteRequestError(400, "Enter the child’s age (1 to 17).");
+  const newChild = body.rider === "new-child";
+  const guardianPhone = newChild ? normalizeRiderPhone(body.guardianPhone) : "";
+  // Keep old Parent builds working, but never fall back when a contact was supplied.
+  const riderAge = newChild && !guardianPhone && body.guardianPhone === undefined ? body.riderAge : null;
+  if (newChild && !guardianPhone && (!Number.isInteger(riderAge) || riderAge < 1 || riderAge > 17)) {
+    throw new CommuteRequestError(400, "Enter a valid parent or guardian contact number.");
   }
   if (body.rider === "child" && (typeof body.childId !== "string" || !/^[a-f0-9]{24}$/i.test(body.childId))) {
     throw new CommuteRequestError(400, "Choose a saved child.");
@@ -65,7 +68,7 @@ export async function submitCommuteRequest(input, parentId, { findChild, findReq
   const points = [intent.pickupCoordinates, intent.dropoffCoordinates].map((point) => [point?.lat, point?.lng]);
   const key = createHash("sha256").update(JSON.stringify([
     intent.mode, String(parentId), intent.rider, intent.childId, ...points, intent.startDate,
-    days, intent.period, intent.riderName.toLowerCase(), ...(riderPhone ? [riderPhone] : []), intent.riderAge, intent.direction, intent.vehicleType, intent.pickupTime, intent.returnTime,
+    days, intent.period, intent.riderName.toLowerCase(), ...(riderPhone ? [riderPhone] : []), guardianPhone || intent.riderAge, intent.direction, intent.vehicleType, intent.pickupTime, intent.returnTime,
   ])).digest("hex").slice(0, 24);
   const existing = await findRequest(key, parentId);
   if (existing) return { request: existing, created: false };
@@ -75,7 +78,7 @@ export async function submitCommuteRequest(input, parentId, { findChild, findReq
     throw new CommuteRequestError(409, "The fare changed. Review the new estimate before sending.", estimate);
   }
   const details = {
-    mode: intent.mode, period: intent.period, rider: intent.rider, riderName, riderAge, ...(riderPhone ? { riderPhone } : {}), pickup, destination,
+    mode: intent.mode, period: intent.period, rider: intent.rider, riderName, ...(guardianPhone ? { guardianPhone } : { riderAge }), ...(riderPhone ? { riderPhone } : {}), pickup, destination,
     pickupCoordinates: { lat: intent.pickupCoordinates.lat, lng: intent.pickupCoordinates.lng },
     dropoffCoordinates: { lat: intent.dropoffCoordinates.lat, lng: intent.dropoffCoordinates.lng },
     startDate: estimate.startDate, lastDate: estimate.lastDate, days, workingDays: estimate.workingDays,

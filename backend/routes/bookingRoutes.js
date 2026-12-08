@@ -92,7 +92,7 @@ const commuteRequestLimit = rateLimit({
 });
 
 router.get("/commute-request/availability", verifyParent, requireIndividualParent, (_req, res) =>
-  res.json({ success: true, data: { available: true } })
+  res.json({ success: true, data: { available: true, tuitionGuardianContact: true } })
 );
 
 router.post("/commute-request", verifyParent, requireIndividualParent, commuteRequestLimit, async (req, res) => {

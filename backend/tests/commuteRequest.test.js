@@ -52,7 +52,7 @@ test("identical retries reuse the saved request without another map call", async
 test("Office weekly and named riders, and Tuition new-child details, use the same queue", async () => {
   const { hooks } = fixture();
   const office = await withFare({ ...request, mode: "office", period: "weekly", rider: "other", riderName: "Test Rider", riderPhone: "98765 43210", direction: "one-way" });
-  const child = await withFare({ ...request, rider: "new-child", riderName: "Test Child", riderAge: 8 });
+  const child = await withFare({ ...request, rider: "new-child", riderName: "Test Child", guardianPhone: "98765 43210" });
   const a = await submitCommuteRequest(office, "owner", hooks);
   const b = await submitCommuteRequest(child, "owner", hooks);
   assert.equal(a.request.commute.mode, "office");
@@ -60,11 +60,16 @@ test("Office weekly and named riders, and Tuition new-child details, use the sam
   assert.equal(b.request.commute.riderPhone, undefined);
   assert.equal(a.request.commute.returnTime, null);
   assert.equal(b.request.commute.riderName, "Test Child");
-  assert.equal(b.request.commute.riderAge, 8);
+  assert.equal(b.request.commute.riderAge, undefined);
+  assert.equal(b.request.commute.guardianPhone, "+919876543210");
+  assert.equal(a.request.commute.guardianPhone, undefined);
+  const legacy = await submitCommuteRequest({ ...child, guardianPhone: undefined, riderAge: 8 }, "owner", hooks);
+  assert.equal(legacy.request.commute.riderAge, 8);
+  assert.equal(legacy.request.commute.guardianPhone, undefined);
   assert.equal(b.request.childId, null);
 });
 
-test("rejects foreign children, invalid ages and mismatched fares without writing", async () => {
+test("rejects foreign children, invalid contacts and mismatched fares without writing", async () => {
   const { hooks, records } = fixture();
   const input = await withFare(request);
   await assert.rejects(submitCommuteRequest({ ...input, rider: "child", childId: "a".repeat(24) }, "other-owner", hooks), { status: 404 });
@@ -74,5 +79,7 @@ test("rejects foreign children, invalid ages and mismatched fares without writin
   const office = await withFare({ ...request, mode: "office", period: "weekly", rider: "other", riderName: "Test Rider" });
   await assert.rejects(submitCommuteRequest({ ...office, riderPhone: "123" }, "owner", hooks), { status: 400 });
   await assert.rejects(submitCommuteRequest(office, "owner", hooks), { status: 400 });
+  await assert.rejects(submitCommuteRequest({ ...input, rider: "new-child", riderName: "Test Child" }, "owner", hooks), { status: 400 });
+  await assert.rejects(submitCommuteRequest({ ...input, rider: "new-child", riderName: "Test Child", guardianPhone: "123", riderAge: 8 }, "owner", hooks), { status: 400 });
   assert.equal(records.size, 0);
 });

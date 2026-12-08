@@ -69,7 +69,7 @@ const driverRequestSchema =
 
       commute: {
         type: new mongoose.Schema({
-          mode: String, period: String, rider: String, riderName: String, riderAge: Number, riderPhone: String, pickup: String, destination: String,
+          mode: String, period: String, rider: String, riderName: String, riderAge: Number, riderPhone: String, guardianPhone: String, pickup: String, destination: String,
           pickupCoordinates: { lat: Number, lng: Number },
           dropoffCoordinates: { lat: Number, lng: Number },
           startDate: String, lastDate: String, days: [String], workingDays: Number,
