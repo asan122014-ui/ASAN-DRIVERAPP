@@ -1,3 +1,4 @@
+import { listParentCommuteRequests } from "../services/parentCommuteTracker.js";
 import { requireIndividualParent } from '../institute/workflowPolicy.js';
 import { removeCancelledBookingChildren } from "../services/cancelledBookingChildren.js";
 import { notifyBookingStatus } from "../services/bookingNotifications.js";
@@ -94,6 +95,17 @@ const commuteRequestLimit = rateLimit({
 router.get("/commute-request/availability", verifyParent, requireIndividualParent, (_req, res) =>
   res.json({ success: true, data: { available: true, tuitionGuardianContact: true } })
 );
+
+router.get("/commute-requests", verifyParent, requireIndividualParent, async (req, res) => {
+  res.set("Cache-Control", "private, no-store");
+  try {
+    const data = await listParentCommuteRequests(DriverRequest, req.parent._id, req.query.mode);
+    if (!data) return res.status(400).json({ success: false, message: "Choose Office or Tuition." });
+    return res.json({ success: true, data });
+  } catch {
+    return res.status(500).json({ success: false, message: "Unable to load your ride requests. Try again." });
+  }
+});
 
 router.post("/commute-request", verifyParent, requireIndividualParent, commuteRequestLimit, async (req, res) => {
   const parentId = req.parent._id;
