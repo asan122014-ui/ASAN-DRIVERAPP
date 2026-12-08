@@ -20,7 +20,7 @@ const address = (value) => {
 
 export async function submitCommuteRequest(input, parentId, { findChild, findRequest, getRoute, persist, now = new Date() }) {
   const body = input || {};
-  const riders = body.mode === "tuition" ? ["me", "child", "new-child"] : body.mode === "office" ? ["me", "other"] : [];
+  const riders = body.mode === "tuition" ? ["child", "new-child"] : body.mode === "office" ? ["me", "other"] : [];
   if (!riders.includes(body.rider)) throw new CommuteRequestError(400, "Choose a valid ride and rider.");
   const riderName = ["new-child", "other"].includes(body.rider) && typeof body.riderName === "string" ? body.riderName.trim() : "";
   if (["new-child", "other"].includes(body.rider) && (!riderName || riderName.length > 100 || /[\r\n]/.test(riderName))) {

@@ -5,7 +5,7 @@ import { calculateCommuteQuote } from "../services/commuteQuote.js";
 
 const NOW = new Date("2026-12-08T00:00:00Z");
 const request = {
-  mode: "tuition", period: "monthly", rider: "me", direction: "return", vehicleType: "AUTO",
+  mode: "tuition", period: "monthly", rider: "child", childId: "a".repeat(24), direction: "return", vehicleType: "AUTO",
   days: ["Wed", "Mon"], startDate: "2026-12-10", pickup: "Fixture A", destination: "Fixture B",
   pickupCoordinates: { lat: 17.3, lng: 78.39 }, dropoffCoordinates: { lat: 17.31, lng: 78.41 },
   pickupTime: "07:50", returnTime: "16:00",
@@ -68,5 +68,6 @@ test("rejects foreign children, invalid ages and mismatched fares without writin
   await assert.rejects(submitCommuteRequest({ ...input, rider: "child", childId: "a".repeat(24) }, "other-owner", hooks), { status: 404 });
   await assert.rejects(submitCommuteRequest({ ...input, rider: "new-child", riderName: "Test Child", riderAge: 18 }, "owner", hooks), { status: 400 });
   await assert.rejects(submitCommuteRequest({ ...input, reviewedTotalPaise: 1 }, "owner", hooks), (error) => error.status === 409 && error.data.quote.total > 1);
+  await assert.rejects(submitCommuteRequest({ ...input, rider: "me" }, "owner", hooks), { status: 400 });
   assert.equal(records.size, 0);
 });
