@@ -67,7 +67,6 @@ const otpSchema =
       expiresAt: {
         type: Date,
         required: true,
-        index: true,
       },
 
       /* =====================================================
