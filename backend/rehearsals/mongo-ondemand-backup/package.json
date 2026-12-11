@@ -1,1 +1,1 @@
-{"name":"asan-encrypted-mongo-backup","private":true,"type":"module","scripts":{"test":"node --test"},"dependencies":{"mongodb":"7.10.0"}}
+{"name":"asan-encrypted-mongo-backup","private":true,"type":"module","scripts":{"test":"node --test"},"dependencies":{"@electric-sql/pglite":"0.6.3","mongodb":"7.10.0"}}

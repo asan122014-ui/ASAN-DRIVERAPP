@@ -88,7 +88,7 @@ export function verifyFrames(onDocument=()=>{}){
       validBson(b);
       // Reconstruct typed documents, including long integers, binary subtypes and decimals.
       const object=BSON.deserialize(b,{promoteValues:false,promoteLongs:false,bsonRegExp:true,validation:{utf8:true}});
-      onDocument(section,object);
+      onDocument(section,object,b);
       h.update(b);count++;bytes+=b.length;return;
     }
     if(f.t==='endCollection'&&section){
