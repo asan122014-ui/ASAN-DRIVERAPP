@@ -1,0 +1,9 @@
+# Actual booking routes: PostgreSQL staging
+
+This is an isolated Express backend test. It mounts the same booking list and renewal handlers used by the normal ASAN router and uses the real Parent verifier, renewal service, pricing rules and model validation. Only database calls are adapted for PostgreSQL; production still supplies its original MongoDB-backed operations.
+
+From the backend directory, run `node --test rehearsals/postgres-booking-read/actualRoutes/routes.test.js` with the locked backend and rehearsal dependencies installed. This is the local embedded-PostgreSQL run.
+
+The managed test is `neonRoutes.test.js` in the same directory. Use only the standalone ASAN Renewal QA project, `asan_renewal_qa` database, and the specified short-lived non-owner login with access restricted to the two freshly created tables in `booking_routes_qa`. Install the DDL from `createSql` in `postgresAdapter.js` as the QA database administrator, revoke PUBLIC schema access, and grant the temporary role only CONNECT, schema USAGE and SELECT/INSERT/UPDATE/DELETE on those two tables. The local one-time form accepts the temporary password in memory. The runner won't use an unscoped login, a nonempty schema or non-verifying TLS. It removes fixture rows and checks that they are gone. Drop the exact temporary tables, schema and login afterward.
+
+The tests cover the individual Parent booking list and school renewal only: tenant isolation in linked records, revoked/institute accounts, current-service validation, rollback when creating a driver request fails, current pricing, and parallel retries. They do not test the complete Parent/Captain/Admin apps, native devices, GPS, real payments, notifications, production data, or deployment. Do not merge this adapter or use it to switch production storage.

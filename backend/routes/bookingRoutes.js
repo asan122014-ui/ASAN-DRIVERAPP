@@ -3,6 +3,7 @@ import { requireIndividualParent } from '../institute/workflowPolicy.js';
 import { removeCancelledBookingChildren } from "../services/cancelledBookingChildren.js";
 import { notifyBookingStatus } from "../services/bookingNotifications.js";
 import express from "express";
+import { registerParentBookingRoutes } from './parentBookingRoutes.js';
 import { submitCommuteRequest, CommuteRequestError } from "../services/commuteRequest.js";
 import { rateLimit } from "express-rate-limit";
 import { calculateCommuteQuote, CommuteQuoteInputError } from "../services/commuteQuote.js";
@@ -22,16 +23,10 @@ import { renewBooking } from '../services/renewBooking.js';
 
 const router = express.Router();
 const activeStatuses = ["quoted", "awaiting_driver", "driver_searching", "driver_accepted", "awaiting_payment", "active"];
-router.post('/mine/:id/renew', verifyParent, requireIndividualParent, async (req, res) => {
-  if (!mongoose.Types.ObjectId.isValid(req.params.id)) return res.status(400).json({ success: false, message: 'Invalid booking ID.' });
-  try {
-    const booking = await renewBooking(req.parent, req.params.id);
-    req.app.get('io')?.to(String(req.parent._id)).emit('booking_status_updated', { bookingId: String(booking._id), status: booking.status });
-    return res.json({ success: true, data: { booking }, message: 'Your previous ride details are ready for payment.' });
-  } catch (error) {
-    if (!error.status) console.error('BOOKING RENEWAL ERROR', error.message);
-    return res.status(error.status || 500).json({ success: false, message: error.status ? error.message : 'Unable to continue this ride. Please retry.' });
-  }
+registerParentBookingRoutes(router, {
+  verifyParent,
+  renewBooking,
+  listParentBookings: parentId => Booking.find({ parentId }).populate("childId", "name school grade").populate("driverRequestId", "status matchingStatus assignedDriverId rejectionReason offerExpiresAt").populate("paymentId", "amount currency status paymentId paidAt provider").sort({ createdAt: -1 }),
 });
 const coordinates = (value) => ({ lat: Number(value?.lat), lng: Number(value?.lng) });
 const validCoordinates = (point) => Number.isFinite(point.lat) && Number.isFinite(point.lng);
@@ -232,10 +227,6 @@ router.post("/request", verifyParent, requireIndividualParent, async (req, res) 
   } catch (error) { console.error("BOOKING REQUEST ERROR", error); return res.status(500).json({ success: false, message: "Unable to create the booking request" }); }
 });
 
-router.get("/mine", verifyParent, requireIndividualParent, async (req, res) => {
-  try { const bookings = await Booking.find({ parentId: req.parent._id }).populate("childId", "name school grade").populate("driverRequestId", "status matchingStatus assignedDriverId rejectionReason offerExpiresAt").populate("paymentId", "amount currency status paymentId paidAt provider").sort({ createdAt: -1 }); return res.json({ success: true, data: bookings }); }
-  catch (error) { return res.status(500).json({ success: false, message: "Unable to load bookings" }); }
-});
 
 router.put('/mine/:id/renewal-choice', verifyParent, requireIndividualParent, async (req, res) => {
   try {
