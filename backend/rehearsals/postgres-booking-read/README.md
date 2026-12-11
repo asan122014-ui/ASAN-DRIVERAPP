@@ -18,3 +18,23 @@ $env:ASAN_TEST_MONGOD = 'C:\path\to\mongod.exe'
 node --test backend/rehearsals/postgres-booking-read/bookingRead.test.js
 ```
 Use a trusted MongoDB 8 binary for the local test only. Do not supply a production MongoDB URL or run the scratch SQL against an application database.
+
+## Pending renewal test
+The next scratch-only slice adds `renewal-schema.sql` and a transactional prototype for
+`POST /api/bookings/mine/:id/renew`. It runs the pinned production eligibility, pricing,
+and overlapping-child rules on fictional bookings. The prototype creates one pending
+booking and its existing-driver request in the same database transaction. There is no
+payment provider, payment write, notification, or real account login in this test.
+
+A database uniqueness rule protects the old booking ID. A per-parent database lock
+also serializes two old bookings for the same child. Tests submit parallel HTTP calls
+to one embedded PostgreSQL engine and check rollback after a forced fixture save
+failure. These results do not prove behavior across separately connected Neon
+clients; that needs a dedicated sample-only Neon test before any release.
+
+From the repo root, after the install above:
+
+```powershell
+node --test backend/rehearsals/postgres-booking-read/renewalWrite.test.js
+```
+
