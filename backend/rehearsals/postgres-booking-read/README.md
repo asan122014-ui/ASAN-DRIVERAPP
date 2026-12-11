@@ -38,3 +38,8 @@ From the repo root, after the install above:
 node --test backend/rehearsals/postgres-booking-read/renewalWrite.test.js
 ```
 
+## Managed Neon renewal rehearsal (optional)
+
+The normal test command still uses its local fixture. For managed testing, use a separate empty free QA project, not a copy or branch of an archive or production database. On the new `asan_renewal_qa` database, a QA administrator prepares `schema.sql` and `renewal-schema.sql`, in that order. Use a short-lived `asan_renewal_qa_run` login with CONNECT, USAGE on `booking_probe` and the necessary data permissions on only its six synthetic tables. No CREATE privileges are required by the runner. Do not reuse the QA administrator's login.
+
+Set `ASAN_NEON_QA=1` and `ASAN_NEON_QA_HOST` to the direct (unpooled) QA endpoint. Inject `ASAN_NEON_QA_PASSWORD` from a short-lived secret in memory; never store it in Git, an env file, command history, or logs. Then run `node --test renewalWrite.test.js`. The runner checks the target is the dedicated, empty QA database and uses certificate-verified TLS. It starts 16 physical PostgreSQL transactions before releasing them together, checks the IDs and record counts, and separately exercises overlapping bookings and rollback. It uses only fictional data and never calls a payment provider. After running, verify fixture rows are gone and remove the temporary login.

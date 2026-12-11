@@ -4,6 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import express from 'express';
 import { PGlite } from '@electric-sql/pglite';
+import { openNeonFixture } from './neonFixture.js';
 import { createPostgresBookingReader } from './bookingRead.js';
 import { createPostgresRenewal, createRenewalTestHandler } from './renewalWrite.js';
 
@@ -45,9 +46,14 @@ async function seedBooking(key,owner,{status='expired',body={}}={}){
 }
 
 before(async()=>{
-  db=new PGlite();
-  await db.exec(await readFile(new URL('./schema.sql',import.meta.url),'utf8'));
-  await db.exec(await readFile(new URL('./renewal-schema.sql',import.meta.url),'utf8'));
+  const onNeon=process.env.ASAN_NEON_QA === '1';
+  db=onNeon
+    ? await openNeonFixture({host:process.env.ASAN_NEON_QA_HOST,password:process.env.ASAN_NEON_QA_PASSWORD})
+    : new PGlite();
+  if (!onNeon) {
+    await db.exec(await readFile(new URL('./schema.sql',import.meta.url),'utf8'));
+    await db.exec(await readFile(new URL('./renewal-schema.sql',import.meta.url),'utf8'));
+  }
   list=createPostgresBookingReader(db);
   const service=createPostgresRenewal({
     transaction:fn=>db.transaction(fn),renewalDetails,overlappingBookingChildren,serviceHasEnded,
@@ -65,7 +71,7 @@ before(async()=>{
 
 beforeEach(async()=>{
   sequence=100;overrideIds=[];
-  await db.exec('TRUNCATE booking_probe.bookings,booking_probe.children,booking_probe.renewal_drivers,booking_probe.renewal_parent_locks,booking_probe.driver_requests,booking_probe.payments');
+  await clearFixture();
   await db.query("INSERT INTO booking_probe.renewal_drivers VALUES ($1,'approved','individual')",[DRIVER]);
   await db.query('INSERT INTO booking_probe.children VALUES ($1,$2,$3::jsonb,$4::jsonb)',
     [CHILD,A,JSON.stringify({name:KID.name,school:KID.school,grade:KID.grade}),JSON.stringify({age:KID.age,accountSource:'individual',pickupTime:'07:00'})]);
@@ -74,7 +80,17 @@ beforeEach(async()=>{
     [PREVIOUS_PAYMENT,A,PREVIOUS,500,JSON.stringify({status:'PAID',currency:'INR',provider:'razorpay',paymentId:'sandbox-example-only'})]);
 });
 
-after(async()=>{if(server)await new Promise(resolve=>server.close(resolve)); if(db)await db.close();});
+async function clearFixture(){
+  await db.exec('DELETE FROM booking_probe.driver_requests; DELETE FROM booking_probe.payments; DELETE FROM booking_probe.bookings; DELETE FROM booking_probe.children; DELETE FROM booking_probe.renewal_drivers; DELETE FROM booking_probe.renewal_parent_locks');
+}
+
+after(async()=>{
+  if(server)await new Promise(resolve=>server.close(resolve));
+  if(db) {
+    try { if(process.env.ASAN_NEON_QA==='1') await clearFixture(); }
+    finally { await db.close(); }
+  }
+});
 
 async function renew(key=PREVIOUS,actor='parent-a') {
   const response=await fetch(origin+'/api/bookings/mine/'+encodeURIComponent(key)+'/renew',{
@@ -111,15 +127,17 @@ test('first tap creates an unpaid renewal and retries return the same booking wi
 });
 
 test('parallel calls on the scratch route all return exactly one renewal and one driver request',async()=>{
-  const attempts=await Promise.all(Array.from({length:16},()=>renew()));
-  assert.ok(attempts.every(response=>response.status===200));
+  const send=()=>Promise.all(Array.from({length:16},()=>renew()));
+  const attempts=await (db.race ? db.race(16,send) : send());
+  assert.deepEqual(attempts.map(response=>response.status),Array(16).fill(200));
   assert.equal(new Set(attempts.map(response=>response.body.data.booking._id)).size,1);
   assert.deepEqual(await counts(),{renewals:1,requests:1,payments:1});
 });
 
 test('parallel renewals for distinct old rides cannot open two bookings for the same child',async()=>{
   await seedBooking(SIBLING,A);
-  const results=await Promise.all([renew(PREVIOUS),renew(SIBLING)]);
+  const send=()=>Promise.all([renew(PREVIOUS),renew(SIBLING)]);
+  const results=await (db.race ? db.race(2,send) : send());
   assert.deepEqual(results.map(r=>r.status).sort(),[200,409]);
   assert.equal(results.find(r=>r.status===409).body.message,'These children already have a booking in progress. Open that booking to continue.');
   assert.deepEqual(await counts(),{renewals:1,requests:1,payments:1});
