@@ -4,6 +4,9 @@ import {randomBytes,timingSafeEqual} from 'node:crypto';
 import {once} from 'node:events';
 import {fixture,fixtureId,createPaymentSwitch,razorpayTestProvider} from './paymentSwitch.js';
 import {openMongo,openPg} from './fixtureStores.js';
+import {hostedQaStore} from './hostedStageClient.js';
+
+const hosted=process.argv.includes('--hosted-neon');
 
 const id=fixtureId(),base='/'+randomBytes(24).toString('hex'),csrf=randomBytes(24).toString('hex');
 let mongo,pg,server,gateway,flow,verified=false;
@@ -26,7 +29,7 @@ async function submitted(req){
 function statusPage(state){
   const {database,row}=state;
   const paid=row.payment?.status==='PAID';
-  let body='<p>Local staging only. Fictional renewal; no real charge, notifications or trips.</p>';
+  let body='<p>'+(hosted?'Private Render staging with Neon; the source and rollback use local scratch MongoDB.':'Local staging only.')+' Fictional renewal; no real charge, notifications or trips.</p>';
   body+='<p>Active test database: <strong>'+esc(database==='postgres'?'PostgreSQL':'MongoDB')+'</strong></p>';
   body+='<p>Booking: <strong>'+esc(row.booking.status)+'</strong>. Payment: <strong>'+esc(row.payment?.status??'not started')+'</strong>. Receipts: '+(row.receipt?1:0)+'.</p>';
   if(!row.payment)body+=button('create','Create one Razorpay Test Mode order');
@@ -45,7 +48,7 @@ function checkoutPage(state,n){
   return document('Razorpay Test Mode checkout','<p>Sandbox only. Confirm the mock payment screen and do not use real payment credentials.</p><button id="pay" type="button">Open test payment form</button><p id="result" role="status"></p>'+script+link);
 }
 try{
-  pg=await openPg(id);
+  if(!hosted)pg=await openPg(id);
   mongo=await openMongo(id,process.env.ASAN_TEST_MONGOD??'');
   await mongo.save(null,fixture(id));
   server=createServer(async(req,res)=>{
@@ -59,7 +62,7 @@ try{
       if(req.method==='GET'&&req.url===base){
         if(flow)return reply(200,statusPage(await flow.state()));
         return reply(200,document('Connect Razorpay Test Mode','<p>Never enter a Live Mode key. The local test keeps these values in memory only.</p>'+
-          form('connect','<label>Test Key ID <input name="keyid" autocomplete="off" required maxlength="100"></label><br><label>Test Key Secret <input name="secret" type="password" autocomplete="off" required maxlength="200"></label><br><button type="submit">Connect test keys</button>')+button('cancel','Close this test without connecting')));
+          form('connect','<label>Test Key ID <input name="keyid" autocomplete="off" required maxlength="100"></label><br><label>Test Key Secret <input name="secret" type="password" autocomplete="off" required maxlength="200"></label><br>'+(hosted?'<label>Render staging access key <input type="password" name="stage" autocomplete="off" maxlength="64" required></label><br>':'')+'<button type="submit">Connect test keys</button>')+button('cancel','Close this test without connecting')));
       }
       if(req.method==='GET'&&req.url===base+'/checkout'&&flow)return reply(200,checkoutPage(await flow.state(),n));
       if(req.method!=='POST')return reply(404,'Not found');
@@ -73,6 +76,10 @@ try{
       if(action==='connect'&&!flow){
         try{gateway=razorpayTestProvider({keyId:fields.get('keyid'),keySecret:fields.get('secret')});}
         finally{fields.delete('secret');}
+        if(hosted){
+          try{pg=await hostedQaStore({runId:id,accessKey:fields.get('stage')});}
+          finally{fields.delete('stage');}
+        }
         flow=createPaymentSwitch({mongo,postgres:pg,gateway});
         return reply(200,statusPage(await flow.state()));
       }
@@ -82,6 +89,7 @@ try{
       else if(action==='switch'&&before.database==='mongo'&&before.row.payment?.status==='ACTIVE')await flow.switchTo('postgres');
       else if(action==='recover'&&before.database==='postgres')await flow.recover();
       else if(action==='rollback'&&before.database==='postgres'&&before.row.payment?.status==='PAID'){
+        assert.deepEqual(await pg.rowCounts(),{bookings:1,payments:1,receipts:1});
         await flow.switchTo('mongo');
         assert.deepEqual((await flow.recover()).receipt,before.row.receipt);
         assert.deepEqual(await mongo.rowCounts(),{bookings:1,payments:1,receipts:1});
@@ -105,5 +113,7 @@ try{
   process.exitCode=verified?0:2;
 }finally {
   flow=null;gateway=null;
-  await Promise.allSettled([mongo?.close(),pg?.close()]);
+  const closings=await Promise.allSettled([mongo?.close(),pg?.close()]);
+  if(closings.some(result=>result.status==='rejected')){process.exitCode=3;console.log('Rehearsal cleanup could not be verified.');}
+  else if(hosted && pg)console.log('Hosted synthetic rows removed and confirmed empty.');
 }
