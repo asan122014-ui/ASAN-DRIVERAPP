@@ -23,7 +23,18 @@ test('authorized demo rehearse, always roll back, and return only aggregate resu
   for(const file of ['schema.sql','renewal-schema.sql']){
     await db.exec(await readFile(new URL(file,import.meta.url),'utf8'));
   }
-  const handler=createHostedFlow({env:conf,open:async()=>({query:(...args)=>db.query(...args),close:()=>{},transaction:fn=>db.transaction(fn)})});
+  await db.exec(`
+    CREATE ROLE qa_permission_fixture NOLOGIN;
+    GRANT USAGE ON SCHEMA booking_probe TO qa_permission_fixture;
+    GRANT SELECT, INSERT, UPDATE, DELETE ON booking_probe.bookings, booking_probe.children, booking_probe.renewal_drivers, booking_probe.renewal_parent_locks TO qa_permission_fixture;
+    GRANT SELECT, INSERT, DELETE ON booking_probe.driver_requests, booking_probe.payments TO qa_permission_fixture;
+    GRANT UPDATE (visible_projection) ON booking_probe.driver_requests TO qa_permission_fixture;
+  `);
+  const transaction=fn=>db.transaction(async client=>{
+    await client.exec('SET LOCAL ROLE qa_permission_fixture');
+    return fn(client);
+  });
+  const handler=createHostedFlow({env:conf,open:async()=>({query:(...args)=>db.query(...args),close:()=>{},transaction})});
   const result=await handler(account);
   assert.equal(result.status,200);
   assert.equal(result.body.data.checks.length,9);
