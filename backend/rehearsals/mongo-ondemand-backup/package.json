@@ -1,0 +1,1 @@
+{"name":"asan-encrypted-mongo-backup","private":true,"type":"module","scripts":{"test":"node --test"},"dependencies":{"mongodb":"7.10.0"}}
