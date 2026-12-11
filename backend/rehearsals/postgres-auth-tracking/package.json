@@ -1,0 +1,16 @@
+{
+  "name": "asan-postgres-auth-tracking-rehearsal",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test authTracking.test.js"
+  },
+  "dependencies": {
+    "@electric-sql/pglite": "0.6.3",
+    "jsonwebtoken": "9.0.3",
+    "pg": "8.23.1",
+    "socket.io": "4.8.3",
+    "socket.io-client": "4.8.3"
+  }
+}
