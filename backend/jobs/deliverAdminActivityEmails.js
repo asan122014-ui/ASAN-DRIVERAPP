@@ -2,6 +2,7 @@ import mongoose from 'mongoose';
 import { createHash, randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { activityCollections, activityFromChange, indiaMonth, monthBounds, nextMonth, reportPdf } from '../services/adminActivityPolicy.js';
+import { adminActivityEmail } from '../services/adminActivityEmailTemplate.js';
 import { enquiryEmailRecipients, enquiryEmailSender, sendWebsiteEnquiryEmail } from '../services/websiteEnquiryEmail.js';
 
 const iso = value => new Date(value).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' }) + ' IST';
@@ -13,15 +14,8 @@ export async function recordActivity(db, change) {
   const id = idFor(change._id);
   if (activity) {
     await db.collection('admin_activity_events').updateOne({ _id: id }, { $setOnInsert: activity }, { upsert: true });
-    const text = [
-      `${activity.entity}: ${activity.operation}`, `When: ${iso(activity.occurredAt)}`,
-      `Record ID: ${activity.recordId}`,
-      ...Object.entries(activity.details).map(([key, value]) => `${key}: ${value}`),
-      ...(activity.changedFields.length ? [`Changed fields: ${activity.changedFields.join(', ')}`] : []),
-      '', 'Review this activity at https://admin.asanrides.com',
-    ].join('\n');
     await db.collection('admin_email_outbox').updateOne({ _id: `activity-${id}` }, { $setOnInsert: {
-      message: baseMessage(`ASAN Rides | ${activity.entity} ${activity.operation}`, text),
+      message: { from: enquiryEmailSender, to: [...enquiryEmailRecipients], ...adminActivityEmail(activity) },
       status: 'pending', attempts: 0, availableAt: new Date(), createdAt: new Date(),
     } }, { upsert: true });
   }
