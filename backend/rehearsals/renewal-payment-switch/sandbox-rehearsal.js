@@ -101,7 +101,7 @@ try{
       return reply(200,statusPage(await flow.state()));
     }catch(error){
       // Do not emit provider credentials, transaction identifiers or response bodies.
-      const known=/^Razorpay Test Mode request did not succeed \(HTTP [0-9]+\)$/.test(error.message)?error.message:'The step could not be verified.';
+      const safe=/^(Razorpay Test Mode request did not succeed \(HTTP [0-9]+\)|The hosted Neon test route returned HTTP [0-9]+|Invalid Render staging access|Could not request the fictional staging login|Fictional staging login did not complete|Unexpected redirect from QA|The operation was aborted due to timeout|fetch failed)$/; const known=safe.test(error.message)?error.message:'The step could not be verified.';
       return reply(409,document('Test step stopped','<p>'+esc(known)+'</p>'+link));
     }
   });

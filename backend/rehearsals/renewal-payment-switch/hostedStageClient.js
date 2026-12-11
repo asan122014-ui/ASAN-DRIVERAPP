@@ -9,6 +9,7 @@ export async function hostedQaStore({runId,accessKey,send=fetch}){
   async function request(path,{json,form,withSession=true}={}){
     const response=await send(origin+path,{method:'POST',redirect:'manual',signal:AbortSignal.timeout(75_000),
       headers:{origin,accept:'application/json','content-type':form?'application/x-www-form-urlencoded':'application/json',
+        ...(path==='/api/parent-web-session'?{'x-asan-parent-web':'1'}:{}),
         ...(withSession&&session.gate?{cookie:[session.gate,session.refresh].filter(Boolean).join('; ')}:{}),
         ...(withSession&&session.token?{authorization:'Bearer '+session.token}:{})},
       body:form?form.toString():JSON.stringify(json??{})});
