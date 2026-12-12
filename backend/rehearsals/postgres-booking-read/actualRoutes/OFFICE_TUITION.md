@@ -1,0 +1,7 @@
+# Office and Tuition lifecycle on PostgreSQL
+
+This isolated suite mounts snapshots of the pinned Parent commute routes and the Admin queue and commute-assignment branch. It executes the real pricing, rider validation, request identity, versioned cancellation and Parent/Admin authorization code. It swaps only storage and outside services. No Render or production deployment is needed.
+
+Run `node --test rehearsals/postgres-booking-read/actualRoutes/commuteLifecycle.test.js` from the backend directory for embedded PostgreSQL. For managed Neon use `commuteLifecycleNeon.test.js`, the existing dedicated asan_renewal_qa database, and the `booking_routes_qa` scratch schema and two tables from `postgresAdapter.js`. Use a new, expiring, non-admin `asan_commute_lifecycle_qa_run` login with CONNECT, USAGE and table DML only. The one-time password is entered privately and isn't saved. Confirm the schema is empty, run the tests, then remove the two temporary tables, schema and role. Do not use production credentials.
+
+Checks cover weekly/monthly fares, approved driver consent, ownership and category filtering, no addresses/contact details in Parent lists, retry de-duplication, deletion from both trackers, stale rebooking protection, and the race between a cancellation and a driver assignment. The hosted suite uses independent database connections for concurrency. Maps, notification delivery, sign-in inputs and captain consent are simulated. Physical rides, GPS, real messages, payments, and the complete web and mobile UI are outside this suite.
