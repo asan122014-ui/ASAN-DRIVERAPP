@@ -6,6 +6,7 @@ import {test} from 'node:test';
 import pg from 'pg';
 import {exercisePayments} from './paymentChecks.js';
 import {table as records} from './paymentPg.js';
+import {startPaymentFixture} from './paymentProviderQa.js';
 
 const host='ep-tiny-shadow-ar4jleuv.c-4.us-west-2.aws.neon.tech';
 const database='asan_renewal_qa';
@@ -109,9 +110,25 @@ async function openQa(password){
 }
 
 test('ASAN payment and billing routes on managed Neon', {timeout:12*60_000}, async t=>{
-  let secret=await ephemeralSecret();
-  assert.ok(secret,'Temporary form expired');
-  let db;
-  try{db=await openQa(secret);}finally{secret=null;}
-  try{await exercisePayments(t,db);}finally{await db.close();}
+  const useReal=process.env.ASAN_PAYMENT_PROVIDER_QA==='1';
+  const fixture=useReal?await startPaymentFixture():null;
+  if(fixture) console.log('Private Neon and Razorpay Test Mode form '+fixture.url);
+  let db, realProvider=null;
+  try {
+    if(fixture){
+      let values=await fixture.keys;
+      assert.ok(values,'Temporary form expired');
+      try{db=await openQa(values.password);
+        realProvider={...values.gateway,completeCheckout:fixture.completeCheckout};
+      }finally{values.password=null;values.gateway=null;values=null;}
+    }else{
+      let secret=await ephemeralSecret();
+      assert.ok(secret,'Temporary form expired');
+      try{db=await openQa(secret);}finally{secret=null;}
+    }
+    await exercisePayments(t,db,{realProvider});
+  }finally{
+    fixture?.finish();
+    if(db)await db.close();
+  }
 });
