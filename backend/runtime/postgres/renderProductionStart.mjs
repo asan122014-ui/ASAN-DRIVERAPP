@@ -2,6 +2,7 @@ import {pathToFileURL} from 'node:url';
 import {renderProductionDatabase} from './renderProductionReadback.mjs';
 import {openRenderProductionRelay} from './renderProductionRelay.mjs';
 import {startProductionPostgres} from './runtime.js';
+import {productionPaymentMode} from './productionPaymentMode.js';
 import {createStagingEmailAdapter} from './email.js';
 import {createParentRouteEstimator} from '../../services/postgresParentRoutes.js';
 import {postgresTripPhotoStorageFromEnvironment} from '../../services/postgresTripPhotoStorage.js';
@@ -16,8 +17,8 @@ const httpsOrigin=value=>{try{const url=new URL(value);return url.protocol==='ht
 export function renderProductionConfig(env=process.env){
  if(env.RENDER!=='true'||env.IS_PULL_REQUEST!=='false'||env.RENDER_SERVICE_TYPE!=='web'||
    !/^srv-[a-z0-9]+(?:-[a-z0-9]+)*$/.test(env.ASAN_PRODUCTION_RENDER_SERVICE_ID??'')||env.RENDER_SERVICE_ID!==env.ASAN_PRODUCTION_RENDER_SERVICE_ID||env.RENDER_EXTERNAL_URL!==apiOrigin)throw fault('SQL_RENDER_RELEASE_WRONG_SERVICE');
- if(env.ASAN_POSTGRES_CUTOVER!=='enabled'||env.ASAN_LIVE_PAYMENTS!=='enabled'||
-    env.ASAN_LIVE_PAYMENT_RECOVERY!=='enabled')throw fault('SQL_PRODUCTION_CUTOVER_HELD');
+ if(env.ASAN_POSTGRES_CUTOVER!=='enabled')throw fault('SQL_PRODUCTION_CUTOVER_HELD');
+ productionPaymentMode(env);
  if(!/^[0-9]{1,5}$/.test(env.PORT??'')||Number(env.PORT)<1||Number(env.PORT)>65535||
     env.ASAN_PRODUCTION_TRANSPORT!=='mtls-relay'||env.ASAN_PRODUCTION_DATABASE!=='asanrides_prod'||
     env.ASAN_TRIP_PHOTO_API_ORIGIN!==apiOrigin)throw fault('SQL_RENDER_RELEASE_CONFIGURATION_REQUIRED');

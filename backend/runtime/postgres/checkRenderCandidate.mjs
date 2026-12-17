@@ -4,6 +4,9 @@ import {createRequire} from 'node:module';
 import {runRenderProduction} from './renderProductionStart.mjs';
 import {productionMigrationManifest,stagingMigrationManifest} from './manifest.js';
 import {productionCaptureAcl} from './productionCaptureAcl.js';
+import {productionPaymentMode} from './productionPaymentMode.js';
+assert.equal(productionPaymentMode({ASAN_LIVE_PAYMENTS:'disabled',ASAN_LIVE_PAYMENT_RECOVERY:'disabled'}),'disabled');
+assert.throws(()=>productionPaymentMode({ASAN_LIVE_PAYMENTS:'disabled',ASAN_LIVE_PAYMENT_RECOVERY:'enabled'}),{code:'SQL_PRODUCTION_PAYMENT_MODE_REQUIRED'});
 
 const pkg=JSON.parse(await readFile(new URL('../../package.json',import.meta.url)));
 assert.equal(pkg.scripts.start,'npm run start:postgres-render');

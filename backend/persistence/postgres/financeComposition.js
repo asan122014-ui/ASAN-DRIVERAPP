@@ -37,12 +37,15 @@ function createBillingSettingsRouter(simpleRecords,sessions){
 // Explicit SQL payment composition. Never opens a listener or enables workers,
 // and has no default provider, SMTP, maps, socket or legacy route fallback.
 export function preparePostgresFinance(pool,{auth,config,simpleRecords}){
- const live=config?.liveEnabled===true;
- const environment=live?'production':'sandbox';
- if(!auth?.sessions||!simpleRecords||(live?config.testOnly===true||!config.gateway:config?.testOnly!==true))throw new TypeError('Explicit payment mode and authentication required');
+ const live=config?.liveEnabled===true, disabled=config?.productionPaymentsDisabled===true;
+ const environment=live||disabled?'production':'sandbox';
+ if(!auth?.sessions||!simpleRecords||
+    (disabled&&(live||config.testOnly===true||config.gateway||config.keyId))||
+    (live&&(config.testOnly===true||!config.gateway))||
+    (!disabled&&!live&&config?.testOnly!==true))throw new TypeError('Explicit payment mode and authentication required');
  const {sessions}=auth,authApi={sessions,authenticate:sessions.verifyAccess};
  const billing=createPostgresBillingInvoices(pool,{sessions,clock:config.clock});
- const payouts=createPostgresPayoutLedger(pool,{sessions,clock:config.clock,resolveProof:config.resolvePayoutProof,paymentEnvironment:environment,restrictedPayoutWrites:live});
+ const payouts=createPostgresPayoutLedger(pool,{sessions,clock:config.clock,resolveProof:config.resolvePayoutProof,paymentEnvironment:environment,restrictedPayoutWrites:live||disabled});
  const school=createSchoolBookingsRouter(pool,{clock:config.clock,...config.school,...authApi});
  const commute=createCommuteBookingsRouter(pool,{now:config.clock,...config.commute,...authApi});
  const gateway=config.gateway;

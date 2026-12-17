@@ -17,7 +17,10 @@ import {createPostgresDriverAuth,createPostgresDriverAuthRouter} from './driverA
 // and additive migrations exist. SQL auth is explicit and requires 005.
 // This never opens a listener, starts a timer, or certifies shipping startup.
 export function attachPostgresFeatures(app,pool,options={}){
- if(options.finance&&(!options.auth||((options.finance.testOnly===true)===(options.finance.liveEnabled===true))))throw new TypeError('Finance requires authentication and exactly one payment mode');
+ if(options.finance&&(!options.auth||
+   [options.finance.testOnly,options.finance.liveEnabled,options.finance.productionPaymentsDisabled].filter(v=>v===true).length!==1)){
+  throw new TypeError('Finance requires authentication and exactly one payment mode');
+ }
  if(options.tracking&&(!options.auth||((options.tracking.testOnly===true)===(options.tracking.productionEnabled===true))))throw new TypeError('Tracking requires authentication and one explicit runtime mode');
  const auth=options.auth?preparePostgresAuth(pool,options.auth,{
   createSessions:createPostgresAuthSessions,createParent:createParentAuth,

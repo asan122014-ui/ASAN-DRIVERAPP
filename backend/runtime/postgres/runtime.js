@@ -11,6 +11,7 @@ import {mountStagingManagement} from './management.js';
 import {freshIdentityPresent} from './freshStageRuntime.js';
 import {freshAppStagingConfig,verifyFreshAppStagingDatabase} from './freshAppStaging.js';
 import {prepareLivePaymentStartup} from './livePaymentStartup.js';
+import {productionPaymentMode} from './productionPaymentMode.js';
 import {getHealthStatus} from '../../services/healthStatus.js';
 
 const fail=code=>Object.assign(new Error(code),{code});
@@ -36,11 +37,8 @@ export async function startFreshPostgresAppStaging(input,deps={}){
 export async function startProductionPostgres(input,deps={}){
  // Connectivity and catalog checks use renderProductionReadback, not this
  // listener. This runtime mounts live checkout and starts reconciliation.
- if(process.env.ASAN_POSTGRES_CUTOVER!=='enabled'||
-    input?.paymentEnv?.ASAN_LIVE_PAYMENTS!=='enabled'||
-    input?.paymentEnv?.ASAN_LIVE_PAYMENT_RECOVERY!=='enabled'){
-  throw fail('SQL_PRODUCTION_CUTOVER_HELD');
- }
+ if(process.env.ASAN_POSTGRES_CUTOVER!=='enabled')throw fail('SQL_PRODUCTION_CUTOVER_HELD');
+ const paymentMode=productionPaymentMode(input?.paymentEnv);
  const origins=new Set(input?.origins??[]);
  const expectedDatabase=input?.database?.expectedDatabase;
  const render=input?.deploymentTarget==='render';
@@ -57,7 +55,7 @@ export async function startProductionPostgres(input,deps={}){
  const tracking=input.tracking;
  if(tracking?.productionEnabled!==true||tracking.testOnly===true||
     ['read','upload','remove'].some(key=>typeof tracking.photoStorage?.[key]!=='function'))throw fail('SQL_PRODUCTION_TRACKING_CONFIGURATION_REQUIRED');
- return startConfiguredStaging({...input,origins,tracking},{...deps,verifyDatabase:deps.verifyDatabase??verifyNativeProductionDatabase});
+ return startConfiguredStaging({...input,origins,tracking,paymentMode},{...deps,verifyDatabase:deps.verifyDatabase??verifyNativeProductionDatabase});
 }
 
 async function startConfiguredStaging(config,{openPool=openNativePool,verifyDatabase=verifyNativeStagingDatabase,
@@ -78,7 +76,7 @@ async function startConfiguredStaging(config,{openPool=openNativePool,verifyData
  try{
   pool=await openPool(config.database);
   await verifyDatabase(pool,config.database);
-  const payments=config.purpose==='production'?await preparePayments(pool,config.paymentEnv):null;
+  const payments=config.purpose==='production'&&config.paymentMode==='live'?await preparePayments(pool,config.paymentEnv):null;
   const app=express();app.disable('x-powered-by');app.set('trust proxy',false);
   app.use((req,res,next)=>{
    res.set({'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','X-Request-Id':randomUUID()});
@@ -137,7 +135,7 @@ async function startConfiguredStaging(config,{openPool=openNativePool,verifyData
    });
   }
   const tracking=['isolated-staging','production'].includes(config.purpose)?config.tracking:undefined;
-  const finance=payments?{...payments.finance,
+  const finance=config.purpose==='production'?{...(payments?.finance??{productionPaymentsDisabled:true}),
    school:{routeEstimator:config.financeRouting?.school},
    commute:{getRoute:config.financeRouting?.commute}}:undefined;
   bundle=attachFeatures(app,pool,{auth:config.auth,workers:config.workers,tracking,finance});
