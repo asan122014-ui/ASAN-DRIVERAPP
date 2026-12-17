@@ -1,0 +1,203 @@
+import express from 'express';
+import {createHash,randomBytes} from 'node:crypto';
+import {quoteForDistance} from '../../services/bookingPricing.js';
+import {bookingPaymentDetailView,canInspectClosedCheckout,closedCheckoutStatus,existingCheckoutMayBeOffered} from '../../services/bookingCheckoutClosure.js';
+
+const id=()=>randomBytes(12).toString('hex');
+const ID=/^[a-f0-9]{24}$/;
+const PENDING=new Set(['CREATING','CREATED','ACTIVE','PENDING','FAILED']);
+const err=(message,status=409,code='CHECKOUT_REVIEW_REQUIRED')=>Object.assign(new Error(message),{status,code});
+const hold=()=>err('Payment requires support review before another payment can be started.',503,'CHECKOUT_HELD');
+const canonical=value=>Array.isArray(value)?value.map(canonical):value&&typeof value==='object'?Object.fromEntries(Object.keys(value).sort().map(k=>[k,canonical(value[k])])):value;
+const hash=value=>createHash('sha256').update(JSON.stringify(canonical(value))).digest('hex');
+function paise(value){
+ const source=String(value);if(!/^\d+(?:\.\d{1,2})?$/.test(source))throw err('Booking price needs review.');
+ const [whole,fraction='']=source.split('.'),result=BigInt(whole)*100n+BigInt(fraction.padEnd(2,'0'));
+ if(result<0n||result>BigInt(Number.MAX_SAFE_INTEGER))throw err('Booking price needs review.');return Number(result);
+}
+function snapshot(booking){return {parentId:booking.parentId,assignedDriverId:booking.assignedDriverId,childId:booking.childId,childIds:booking.childIds,route:booking.route,quote:booking.quote};}
+function quoteAmount(booking){
+ try{
+  const saved=booking.quote,route=booking.route;if(!saved||!route||saved.currency!=='INR')throw Error();
+  const computed=quoteForDistance(route.distanceKm,saved.vehicleType,saved.childCount,saved.workingDays,saved.pricingVersion||'legacy');
+  for(const field of ['totalMonthly','distanceCharge','additionalChildCharge','rideSubtotal','platformFee','tax','discount'])if(paise(saved[field]??(field==='discount'?0:undefined))!==paise(computed[field]))throw Error();
+  for(const field of ['vehicleType','workingDays','childCount','ratePerKm','platformFeeRate'])if(saved[field]!==computed[field])throw Error();
+  const amount=paise(computed.totalMonthly);if(amount<100)throw Error();return amount;
+ }catch{throw err('This booking price needs review before payment. Please contact support.');}
+}
+
+
+// Opt-in local composition. All gateway behavior is supplied explicitly; never loads credentials/providers.
+export function createBookingCheckout(pool,{sessions,authenticate=sessions?.verifyAccess,gateway,environment,keyId,onCaptured,finalizeCaptured=onCaptured,clock=()=>new Date(),providerTimeoutMs=10000,checkoutLimit=30}={}){
+ if(typeof pool?.query!=='function'||typeof pool?.connect!=='function'||typeof authenticate!=='function')throw TypeError('Owned SQL pool and current Parent session verifier required');
+ if(!['sandbox','production'].includes(environment)||typeof keyId!=='string'||!(environment==='sandbox'?/^rzp_test_[A-Za-z0-9]+$/:/^rzp_live_[A-Za-z0-9]+$/).test(keyId))throw TypeError('Explicit matching gateway mode and key ID required');
+ if(!gateway||['createOrder','inspectOrder','verifyCheckoutSignature'].some(k=>typeof gateway[k]!=='function'))throw TypeError('An explicit verified gateway adapter is required');
+ if(finalizeCaptured!==undefined&&typeof finalizeCaptured!=='function')throw TypeError('Captured-payment finalizer must be a function');
+ if(typeof clock!=='function'||!Number.isSafeInteger(providerTimeoutMs)||providerTimeoutMs<1||providerTimeoutMs>10000)throw TypeError('Invalid checkout timing policy');
+ if(!Number.isSafeInteger(checkoutLimit)||checkoutLimit<1||checkoutLimit>30)throw TypeError('Invalid checkout request budget');
+ const now=()=>{const date=new Date(clock());if(!Number.isFinite(+date))throw TypeError('Invalid checkout time');return date;};
+ async function charge(token){
+  const actor=await authenticate(token,{kind:'parent'},pool),date=now(),slot=Math.floor(+date/60000);
+  const result=await pool.query(`INSERT INTO asan_app.loginbudgets("_id",count,"expiresAt") VALUES($1,1,$2) ON CONFLICT("_id") DO UPDATE SET count=coalesce(asan_app.loginbudgets.count,0)+1 WHERE coalesce(asan_app.loginbudgets.count,0)<$3 RETURNING "_id"`,[hash(['booking-checkout-budget-v1',actor._id,slot]),new Date((slot+2)*60000),checkoutLimit]);
+  if(result.rows.length!==1)throw err('Too many payment checks. Please wait a minute before trying again.',429,'CHECKOUT_RATE_LIMITED');
+ }
+ async function transaction(task){const client=await pool.connect();try{await client.query('BEGIN');const value=await task(client);await client.query('COMMIT');return value;}catch(error){await client.query('ROLLBACK').catch(()=>{});throw error;}finally{client.release();}}
+ async function provider(method,payload){let timer;const controller=new AbortController();try{return await Promise.race([Promise.resolve().then(()=>gateway[method]({...payload,signal:controller.signal})),new Promise((_,reject)=>{timer=setTimeout(()=>{controller.abort();reject(hold());},providerTimeoutMs);})]);}finally{clearTimeout(timer);}}
+ async function owned(token,bookingId,task){
+  if(typeof bookingId!=='string'||!ID.test(bookingId))throw err('Invalid booking ID',400,'INVALID_BOOKING_ID');
+  const first=await authenticate(token,{kind:'parent'},pool);
+  return transaction(async client=>{
+   // Parent is locked before the verifier's SHARE lock, never upgraded under concurrency.
+   await client.query('SELECT "_id" FROM asan_app.parents WHERE "_id"=$1 FOR UPDATE',[first._id]);
+   const actor=await authenticate(token,{kind:'parent'},client);
+   if(actor._id!==first._id||actor.accountSource!=='individual'||actor.instituteId)throw err('This checkout is not available for this account.',403,'CHECKOUT_ACCOUNT_SCOPE');
+   const booking=(await client.query('SELECT * FROM asan_app.bookings WHERE "_id"=$1 AND "parentId"=$2 FOR UPDATE',[bookingId,actor._id])).rows[0];
+   if(!booking)throw err('Booking not found',404,'BOOKING_NOT_FOUND');
+   const payment=(await client.query('SELECT * FROM asan_app.bookingpayments WHERE "bookingId"=$1 FOR UPDATE',[bookingId])).rows[0];
+   const intent=(await client.query('SELECT * FROM asan_app.booking_checkout_intents WHERE booking_id=$1 FOR UPDATE',[bookingId])).rows[0];
+   if(payment&&payment.parentId!==actor._id)throw hold();
+   return task(client,{actor,booking,payment,intent});
+  });
+ }
+ async function available(client,booking){
+  if(booking.status!=='awaiting_payment'||!booking.assignedDriverId||booking.couponAppliedAt||booking.paidAt)throw err('Payment is available after the driver accepts.');
+  const driver=(await client.query('SELECT "_id" FROM asan_app.active_drivers WHERE "driverId"=$1 AND status=\'approved\' AND "isActive"=true AND "accountSource"=\'individual\' AND "instituteId" IS NULL FOR SHARE',[booking.assignedDriverId])).rows[0];
+  if(!driver)throw err('The assigned driver is not currently eligible for this booking.');
+  const ids=Array.isArray(booking.childIds)&&booking.childIds.length?booking.childIds:[booking.childId];
+  if(!ids.length||ids.length>20||ids.some(value=>typeof value!=='string'||!ID.test(value))||new Set(ids).size!==ids.length||(booking.childId&&!ids.includes(booking.childId))||Number(booking.quote?.childCount)!==ids.length)throw err('Booking children need review before payment.');
+  const children=(await client.query(`SELECT "_id","activeBookingId","driverId" FROM asan_app.children WHERE "_id"=ANY($1::text[]) AND "parentId"=$2 AND "isActive"=true AND "deletedAt" IS NULL AND "accountSource"='individual' AND "instituteId" IS NULL ORDER BY "_id" FOR UPDATE`,[[...ids].sort(),booking.parentId])).rows;
+  if(children.length!==ids.length)throw err('Booking children need review before payment.');
+  for(const child of children){
+   if(!child.activeBookingId){if(child.driverId&&child.driverId!==booking.assignedDriverId)throw err('The child assignment needs review before payment.');continue;}
+   if(child.activeBookingId!==booking.renewedFromBookingId)throw err('Another booking is already linked to this child.');
+   const source=(await client.query('SELECT "parentId",status,"serviceEndsAt" FROM asan_app.bookings WHERE "_id"=$1',[child.activeBookingId])).rows[0];
+   if(source?.parentId!==booking.parentId||!['active','expired'].includes(source.status)||!source.serviceEndsAt||+new Date(source.serviceEndsAt)>+now())throw err('The prior booking must end before renewal payment.');
+  }
+  const overlap=(await client.query(`SELECT "_id" FROM asan_app.bookings WHERE "parentId"=$1 AND "_id"<>$2 AND status IN('active','awaiting_payment') AND (status='awaiting_payment' OR "serviceEndsAt" IS NULL OR "serviceEndsAt">$3) AND ("childId"=ANY($4::text[]) OR "childIds" ?| $4::text[]) LIMIT 1`,[booking.parentId,booking._id,now(),ids])).rows;
+  if(overlap.length)throw err('Another active checkout or service is already linked to this child.');
+  return quoteAmount(booking);
+ }
+ function validAttempt(booking,payment,intent){
+  return payment&&intent&&payment._id===intent.payment_id&&payment.bookingId===booking._id&&payment.parentId===booking.parentId&&payment.provider==='razorpay'&&payment.environment===environment&&intent.environment===environment&&intent.parent_id===booking.parentId&&payment.currency==='INR'&&intent.currency==='INR'&&paise(payment.amount)===Number(intent.amount_paise)&&hash(snapshot(booking))===intent.snapshot_hash&&intent.driver_id===booking.assignedDriverId;
+ }
+ function orderEvidence(result,intent){
+  const order=result?.order;
+  return result?.verified===true&&result.environment===environment&&order&&typeof order.id==='string'&&/^order_[A-Za-z0-9]+$/.test(order.id)&&order.currency==='INR'&&order.amount===Number(intent.amount_paise)&&order.receipt==='asan_'+intent.intent_id;
+ }
+ async function order(token,bookingId){
+  await charge(token);
+  const reserved=await owned(token,bookingId,async(client,{actor,booking,payment,intent})=>{
+   if(payment?.status==='PAID')return {paid:true};
+   const amount=await available(client,booking);
+   if(payment){
+    if(!validAttempt(booking,payment,intent)||amount!==Number(intent.amount_paise))throw hold();
+    if(intent.state==='captured'&&payment.status!=='PAID')throw hold();
+    if(intent.state!=='order_known'||!intent.provider_order_id||payment.orderId!==intent.provider_order_id||!PENDING.has(payment.status))throw hold();
+    return {existing:true};
+   }
+   const date=now(),paymentId=id(),intentId=id(),receipt='asan_'+intentId;
+   await client.query(`INSERT INTO asan_app.bookingpayments("_id","bookingId","parentId","orderId",provider,"idempotencyKey",attempt,amount,currency,environment,status,"quoteSnapshot","routeSnapshot","createdAt","updatedAt") VALUES($1,$2,$3,$4,'razorpay',$5,1,$6,'INR',$7,'CREATING',$8::jsonb,$9::jsonb,$10,$10)`,[paymentId,bookingId,actor._id,'pending_'+intentId,intentId,String(amount/100),environment,JSON.stringify(booking.quote),JSON.stringify(booking.route),date]);
+   const added=(await client.query(`INSERT INTO asan_app.booking_checkout_intents(booking_id,payment_id,intent_id,parent_id,driver_id,amount_paise,currency,environment,snapshot_hash,state,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,'INR',$7,$8,'creating',$9,$9) RETURNING *`,[bookingId,paymentId,intentId,actor._id,booking.assignedDriverId,amount,environment,hash(snapshot(booking)),date])).rows[0];
+   return {intent:added,receipt};
+  });
+  if(reserved.paid)return {paid:true};
+  if(reserved.existing){const result=await reconcile(token,bookingId,undefined,{chargeBudget:false});if(result.paid)return {paid:true};if(result.status==='PENDING')throw err('Your payment is still processing. Please check its status.');return owned(token,bookingId,async(client,{payment,intent,booking})=>{if(!validAttempt(booking,payment,intent)||intent.state!=='order_known')throw hold();await available(client,booking);if(!existingCheckoutMayBeOffered(booking,payment))throw hold();return {order_id:payment.orderId,amount:Number(intent.amount_paise),currency:'INR',keyId};});}
+  const intent=reserved.intent;let result;
+  try{result=await provider('createOrder',{amount:Number(intent.amount_paise),currency:'INR',receipt:reserved.receipt,partial_payment:false});if(!orderEvidence(result,intent))throw hold();}
+  catch{await pool.query("UPDATE asan_app.booking_checkout_intents SET state='unknown',updated_at=$2 WHERE intent_id=$1 AND state='creating'",[intent.intent_id,now()]);throw hold();}
+  // Save the provider receipt even if the requesting session expires after creation.
+  // This is a server-owned compare-and-set; it does not activate a booking or authorize a user.
+  const saved=await transaction(async client=>{
+   await client.query('SELECT \"_id\" FROM asan_app.parents WHERE \"_id\"=$1 FOR UPDATE',[intent.parent_id]);
+   const booking=(await client.query('SELECT status,"couponAppliedAt" FROM asan_app.bookings WHERE "_id"=$1 FOR UPDATE',[bookingId])).rows[0];
+   if(!booking)throw hold();
+   await client.query('SELECT \"_id\" FROM asan_app.bookingpayments WHERE \"_id\"=$1 FOR UPDATE',[intent.payment_id]);
+   const current=(await client.query('SELECT * FROM asan_app.booking_checkout_intents WHERE booking_id=$1 FOR UPDATE',[bookingId])).rows[0];
+   if(!current||current.intent_id!==intent.intent_id||current.state!=='creating')throw hold();
+   const status=closedCheckoutStatus(booking,null)||'ACTIVE';
+   const updated=await client.query("UPDATE asan_app.bookingpayments SET \"orderId\"=$3,status=CASE WHEN status='CREATING' THEN $4 ELSE status END,\"updatedAt\"=$5 WHERE \"_id\"=$1 AND \"orderId\"=$2 AND status IN ('CREATING','CANCELLED','EXPIRED','TERMINATED') RETURNING \"_id\"",[intent.payment_id,'pending_'+intent.intent_id,result.order.id,status,now()]);
+   if(updated.rows.length!==1)throw hold();
+   await client.query("UPDATE asan_app.booking_checkout_intents SET provider_order_id=$2,state='order_known',updated_at=$3 WHERE intent_id=$1",[intent.intent_id,result.order.id,now()]);return result.order.id;
+  });
+  return owned(token,bookingId,async(client,{booking,payment,intent:current})=>{if(!validAttempt(booking,payment,current)||current.provider_order_id!==saved)throw hold();await available(client,booking);if(!existingCheckoutMayBeOffered(booking,payment))throw hold();return {order_id:saved,amount:Number(current.amount_paise),currency:'INR',keyId};});
+ }
+ async function reconcile(token,bookingId,checkout,{chargeBudget=true}={}){
+  if(chargeBudget)await charge(token);
+  const base=await owned(token,bookingId,async(_,{booking,payment,intent})=>{
+   if(!payment)throw err('Payment has not been started',404,'PAYMENT_NOT_STARTED');
+   if(payment.status==='PAID')return {paid:true,status:'PAID',payment};
+   if(!validAttempt(booking,payment,intent)||payment.orderId!==intent.provider_order_id)throw hold();
+   if(intent.state==='blocked'&&/^pay_[A-Za-z0-9]+$/.test(intent.provider_payment_id??''))throw err('A captured payment needs support review.',503,'CAPTURE_REVIEW_REQUIRED');
+   if(intent.state!=='order_known'||(!PENDING.has(payment.status)&&!canInspectClosedCheckout(payment.status)))throw hold();
+   return {intent,payment};
+  });
+  if(checkout){
+   if(base.paid&&(base.payment.provider!=='razorpay'||base.payment.environment!==environment||base.payment.currency!=='INR'))throw hold();
+   const fields=['razorpay_payment_id','razorpay_order_id','razorpay_signature'];
+   if(!fields.every(k=>typeof checkout[k]==='string'&&checkout[k].length&&checkout[k].length<=1024))throw err('Payment confirmation is incomplete.',400,'CHECKOUT_INCOMPLETE');
+   if(checkout.razorpay_order_id!==base.payment.orderId||await provider('verifyCheckoutSignature',{orderId:checkout.razorpay_order_id,paymentId:checkout.razorpay_payment_id,signature:checkout.razorpay_signature})!==true)throw err('Payment signature did not match.',400,'CHECKOUT_SIGNATURE_INVALID');
+  }
+  if(base.paid){if(checkout&&checkout.razorpay_payment_id!==base.payment.paymentId)throw err('Payment ID did not match the captured payment.',400,'CAPTURE_REFERENCE_MISMATCH');return {paid:true,status:'PAID'};}
+  const evidence=await provider('inspectOrder',{orderId:base.payment.orderId});
+  if(!orderEvidence(evidence,base.intent)||evidence.order.id!==base.payment.orderId||!Array.isArray(evidence.payments)||evidence.payments.length>100)throw hold();
+  const receipts=evidence.payments.filter(p=>p&&p.status==='captured'&&p.order_id===base.payment.orderId&&p.currency==='INR'&&p.amount===Number(base.intent.amount_paise)&&typeof p.id==='string'&&/^pay_[A-Za-z0-9]+$/.test(p.id));
+  const receipt=evidence.order.status==='paid'&&receipts.length===1?receipts[0]:null;
+  if(evidence.order.status==='paid'&&!receipt||receipts.length>1)throw hold();
+  if(checkout&&receipt&&checkout.razorpay_payment_id!==receipt.id)throw err('Payment ID did not match the captured payment.',400,'CAPTURE_REFERENCE_MISMATCH');
+  let result;
+  try{result=await owned(token,bookingId,async(client,{actor,booking,payment,intent})=>{
+   if(payment.status==='PAID')return {paid:true,status:'PAID'};
+   if(!validAttempt(booking,payment,intent)||intent.intent_id!==base.intent.intent_id||intent.provider_order_id!==base.payment.orderId||intent.state!=='order_known'){
+    if(receipt&&intent&&intent.intent_id===base.intent.intent_id)await client.query("UPDATE asan_app.booking_checkout_intents SET state='blocked',provider_payment_id=$2,updated_at=$3 WHERE intent_id=$1",[intent.intent_id,receipt.id,now()]);
+    return {held:true};
+   }
+   if(!receipt){
+    const closed=closedCheckoutStatus(booking,payment);
+    if(closed)return {paid:false,status:closed};
+    if(payment.status==='PENDING'||payment.status!==base.payment.status||+new Date(payment.updatedAt)!==+new Date(base.payment.updatedAt))return {paid:false,status:payment.status};
+    const status=evidence.payments.some(p=>p?.status==='authorized')?'PENDING':evidence.payments.length&&evidence.payments.every(p=>p?.status==='failed')?'FAILED':'ACTIVE';
+    await client.query('UPDATE asan_app.bookingpayments SET status=$2,"updatedAt"=$3 WHERE "_id"=$1',[payment._id,status,now()]);return {paid:false,status};
+   }
+   if(booking.status!=='awaiting_payment'||booking.couponAppliedAt||booking.paidAt||!PENDING.has(payment.status)||!finalizeCaptured){await client.query("UPDATE asan_app.booking_checkout_intents SET state='blocked',provider_payment_id=$2,updated_at=$3 WHERE intent_id=$1",[intent.intent_id,receipt.id,now()]);return {held:true};}
+   await available(client,booking);
+   const date=now();
+   const updated=(await client.query("UPDATE asan_app.bookingpayments SET status='PAID',\"paymentId\"=$2,\"paidAt\"=$3,\"updatedAt\"=$3 WHERE \"_id\"=$1 RETURNING *",[payment._id,receipt.id,date])).rows[0];
+   await finalizeCaptured(client,{booking,payment:updated,actor,receipt,captured:receipt,now:date});
+   const activated=(await client.query('SELECT status,"paymentId","paidAt" FROM asan_app.bookings WHERE "_id"=$1',[bookingId])).rows[0];
+   if(activated.status!=='active'||activated.paymentId!==payment._id||!activated.paidAt)throw err('Captured payment finalization did not complete.',503,'CAPTURE_FINALIZATION_INCOMPLETE');
+   await client.query("UPDATE asan_app.booking_checkout_intents SET state='captured',provider_payment_id=$2,updated_at=$3 WHERE intent_id=$1",[intent.intent_id,receipt.id,date]);
+   return {paid:true,status:'PAID'};
+  });}catch(error){
+   if(receipt&&error.status===409){await blockCapture(base.intent,receipt);throw err('A payment was captured but account or booking finalization needs support review.',503,'CAPTURE_REVIEW_REQUIRED');}
+   throw error;
+  }
+  if(result.held)throw err('A payment was captured or its checkout changed, but this booking cannot be activated automatically. Support review is required.',503,'CAPTURE_REVIEW_REQUIRED');
+  return result;
+ }
+ async function blockCapture(intent,receipt){return transaction(async client=>{
+  await client.query('SELECT "_id" FROM asan_app.parents WHERE "_id"=$1 FOR UPDATE',[intent.parent_id]);
+  await client.query('SELECT "_id" FROM asan_app.bookings WHERE "_id"=$1 FOR UPDATE',[intent.booking_id]);
+  const payment=(await client.query('SELECT * FROM asan_app.bookingpayments WHERE "_id"=$1 FOR UPDATE',[intent.payment_id])).rows[0];
+  const current=(await client.query('SELECT * FROM asan_app.booking_checkout_intents WHERE booking_id=$1 FOR UPDATE',[intent.booking_id])).rows[0];
+  if(payment?.status==='PAID')return;
+  if(!payment||!current||current.intent_id!==intent.intent_id||payment.orderId!==intent.provider_order_id||current.provider_order_id!==intent.provider_order_id)throw hold();
+  await client.query("UPDATE asan_app.booking_checkout_intents SET state='blocked',provider_payment_id=$2,updated_at=$3 WHERE intent_id=$1",[intent.intent_id,receipt.id,now()]);
+ });}
+ const status=(token,bookingId)=>reconcile(token,bookingId);
+ const verify=(token,bookingId,checkout)=>{if(!checkout)throw err('Payment confirmation is incomplete.',400,'CHECKOUT_INCOMPLETE');return reconcile(token,bookingId,checkout);};
+ async function detail(token,bookingId){return owned(token,bookingId,async(client,{booking,payment})=>{
+  const locationChanges=(await client.query('SELECT "locationType","oldDistanceKm","newDistanceKm","addedDistanceKm","remainingServiceDays","extraDistanceDailyCharge","distanceChargeDue","platformFeeDue","amountDue","newMonthlyPrice","paymentId","paidAt","appliedAt","proposedAddress" FROM asan_app.childlocationchangerequests WHERE "bookingId"=$1 AND "parentId"=$2 AND status=\'completed\' ORDER BY "appliedAt" ASC',[bookingId,booking.parentId])).rows;
+  const first=locationChanges[0],distance=Number(payment?.routeSnapshot?.distanceKm??first?.oldDistanceKm??booking.route?.distanceKm??0);
+  const quote=payment?.quoteSnapshot||(first&&Number(booking.quote?.totalMonthly)!==Number(payment?.amount)?quoteForDistance(distance,booking.quote?.vehicleType||'AUTO',booking.quote?.childCount||1,booking.quote?.workingDays||26,booking.quote?.pricingVersion||'legacy'):booking.quote);
+  return {booking,payment:bookingPaymentDetailView(booking,payment,{hideUnpaidReceipt:true}),monthlyRide:{distanceKm:distance,quote,amountPaid:payment?.status==='PAID'&&payment.paidAt?Number(payment.amount):0,paidAt:payment?.status==='PAID'?payment.paidAt||null:null,paymentId:payment?.status==='PAID'&&payment.paidAt?payment.paymentId||'':''},locationPayments:locationChanges.filter(c=>c.paymentId&&c.paidAt&&Number(c.amountDue)>0)};
+ });}
+ return Object.freeze({order,status,verify,detail});
+}
+
+export function createBookingCheckoutRouter(pool,options={}){
+ const service=createBookingCheckout(pool,options),router=express.Router();
+ const token=req=>{const value=req.headers.authorization;if(typeof value!=='string'||!value.startsWith('Bearer ')||value.length>8200)throw err('Please sign in again.',401,'SESSION_INVALID');return value.slice(7);};
+ const handler=method=>async(req,res)=>{res.set('Cache-Control','private, no-store');try{return res.json({success:true,data:await service[method](token(req),req.params.id,req.body)});}catch(error){const status=Number.isInteger(error.status)&&error.status>=400&&error.status<600?error.status:503;return res.status(status).json({success:false,message:status<500?error.message:status===503&&error.code?.startsWith('CHECKOUT')||error.code==='CAPTURE_REVIEW_REQUIRED'?error.message:'Unable to check payment right now. Please try again later.',code:error.code||'CHECKOUT_UNAVAILABLE'});}};
+ router.get('/:id/status',handler('status'));router.post('/:id/verify',handler('verify'));router.post('/:id/order',handler('order'));router.get('/:id',handler('detail'));
+ Object.defineProperty(router,'checkoutService',{value:service});return router;
+}

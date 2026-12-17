@@ -1,5 +1,7 @@
 import mongoose from 'mongoose';
 const schema = new mongoose.Schema({
+  deletedAt: {type:Date,default:null},
+  cleanupPending: {type:Boolean,default:false},
   instituteId: { type: mongoose.Schema.Types.ObjectId, required: true, index: true },
   uploadedBy: { type: mongoose.Schema.Types.ObjectId, required: true },
   publicId: { type: String, required: true },

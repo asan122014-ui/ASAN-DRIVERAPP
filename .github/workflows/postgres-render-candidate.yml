@@ -1,0 +1,26 @@
+name: PostgreSQL Render candidate
+on:
+  push:
+    branches: [codex/postgres-render-candidate]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  package:
+    name: Clean install and startup gates
+    if: github.repository == 'asan122014-ui/ASAN-DRIVERAPP' && github.ref == 'refs/heads/codex/postgres-render-candidate'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22
+      - run: npm ci --omit=dev --no-audit --no-fund
+      - run: npm ci --prefix runtime/postgres --omit=dev --no-audit --no-fund
+      - run: npm run check:postgres-render

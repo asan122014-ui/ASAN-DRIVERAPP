@@ -1,0 +1,167 @@
+import {createPaymentSupervisor} from './paymentSupervisor.js';
+import {createPaymentWebhookRouter} from '../../persistence/postgres/paymentWebhookInbox.js';
+import {createPaymentRecovery} from '../../persistence/postgres/paymentRecovery.js';
+import express from 'express';
+import {createServer} from 'node:http';
+import {Server as SocketServer} from 'socket.io';
+import {randomUUID} from 'node:crypto';
+import {attachPostgresFeatures} from '../../persistence/postgres/features.js';
+import {openNativePool,verifyNativeProductionDatabase,verifyNativeStagingDatabase} from './nativePool.js';
+import {mountStagingManagement} from './management.js';
+import {freshIdentityPresent} from './freshStageRuntime.js';
+import {freshAppStagingConfig,verifyFreshAppStagingDatabase} from './freshAppStaging.js';
+import {prepareLivePaymentStartup} from './livePaymentStartup.js';
+import {getHealthStatus} from '../../services/healthStatus.js';
+
+const fail=code=>Object.assign(new Error(code),{code});
+export function stagingConfig(input){
+ if(input?.purpose!=='isolated-staging'||input.host!=='127.0.0.1'||!Number.isInteger(input.port)||input.port<0||input.port>65535)throw fail('SQL_PRIVATE_STAGING_CONFIGURATION_REQUIRED');
+ if(!input.database?.expectedDatabase||!input.database.expectedDatabase.endsWith('_stage'))throw fail('SQL_ISOLATED_STAGING_DATABASE_REQUIRED');
+ if(freshIdentityPresent(input.database.expectedDatabase,input.database.connectionString))throw fail('SQL_FRESH_STAGE_PROFILE_REQUIRED');
+ const origins=new Set(input.origins??[]);
+ for(const value of origins){let url;try{url=new URL(value);}catch{throw fail('SQL_STAGING_ORIGIN_INVALID');}if(url.origin!==value||url.protocol!=='https:'&&!(url.protocol==='http:'&&['localhost','127.0.0.1'].includes(url.hostname)))throw fail('SQL_STAGING_ORIGIN_INVALID');}
+ return {...input,origins};
+}
+
+export async function startPrivatePostgresStaging(input,deps){
+ return startConfiguredStaging(stagingConfig(input),deps);
+}
+
+// Intentionally not exposed through the legacy CLI, server.js or production env.
+export async function startFreshPostgresAppStaging(input,deps={}){
+ return startConfiguredStaging(freshAppStagingConfig(input),{...deps,
+  verifyDatabase:deps.verifyDatabase??verifyFreshAppStagingDatabase});
+}
+
+export async function startProductionPostgres(input,deps={}){
+ // Connectivity and catalog checks use renderProductionReadback, not this
+ // listener. This runtime mounts live checkout and starts reconciliation.
+ if(process.env.ASAN_POSTGRES_CUTOVER!=='enabled'||
+    input?.paymentEnv?.ASAN_LIVE_PAYMENTS!=='enabled'||
+    input?.paymentEnv?.ASAN_LIVE_PAYMENT_RECOVERY!=='enabled'){
+  throw fail('SQL_PRODUCTION_CUTOVER_HELD');
+ }
+ const origins=new Set(input?.origins??[]);
+ const expectedDatabase=input?.database?.expectedDatabase;
+ const render=input?.deploymentTarget==='render';
+ const validBind=render
+  ? process.env.RENDER==='true'&&process.env.IS_PULL_REQUEST==='false'&&input.host==='0.0.0.0'&&String(input.port)===process.env.PORT&&![18012,18013,19099].includes(input.port)
+  : input?.deploymentTarget===undefined&&input?.host==='127.0.0.1';
+ if(input?.purpose!=='production'||!validBind||
+   !Number.isInteger(input.port)||input.port<1||input.port>65535||
+   expectedDatabase!=='asanrides_prod'||input.database?.expectedRole!=='asanrides_prod_app'||
+   expectedDatabase!==input.paymentEnv?.ASAN_PRODUCTION_DATABASE||
+   !origins.size||[...origins].some(value=>{
+    try{const url=new URL(value);return url.protocol!=='https:'||url.origin!==value;}catch{return true;}
+   }))throw fail('SQL_PRODUCTION_CONFIGURATION_INVALID');
+ const tracking=input.tracking;
+ if(tracking?.productionEnabled!==true||tracking.testOnly===true||
+    ['read','upload','remove'].some(key=>typeof tracking.photoStorage?.[key]!=='function'))throw fail('SQL_PRODUCTION_TRACKING_CONFIGURATION_REQUIRED');
+ return startConfiguredStaging({...input,origins,tracking},{...deps,verifyDatabase:deps.verifyDatabase??verifyNativeProductionDatabase});
+}
+
+async function startConfiguredStaging(config,{openPool=openNativePool,verifyDatabase=verifyNativeStagingDatabase,
+ attachFeatures=attachPostgresFeatures,createHttpServer=createServer,preparePayments=prepareLivePaymentStartup}={}){
+ let supervisor,pool,server,bundle,io,trackingSockets,closePromise,ready=false;
+ function close(){
+  if(closePromise)return closePromise;
+  closePromise=(async()=>{ready=false;
+  const drained=supervisor?.stop();
+  await trackingSockets?.stop();
+  if(io)await new Promise(resolve=>io.close(resolve));
+  if(server?.listening)await new Promise(resolve=>{const deadline=setTimeout(()=>server.closeAllConnections(),10000);deadline.unref();server.close(()=>{clearTimeout(deadline);resolve();});server.closeIdleConnections();});
+  await drained;
+  if(bundle?.workers)await bundle.workers.stop();
+  if(pool)await pool.end();
+  })();return closePromise;
+ }
+ try{
+  pool=await openPool(config.database);
+  await verifyDatabase(pool,config.database);
+  const payments=config.purpose==='production'?await preparePayments(pool,config.paymentEnv):null;
+  const app=express();app.disable('x-powered-by');app.set('trust proxy',false);
+  app.use((req,res,next)=>{
+   res.set({'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','X-Request-Id':randomUUID()});
+   const origin=req.get('origin');
+   if(origin&&!config.origins.has(origin))return res.status(403).json({success:false,message:'Origin not permitted.'});
+   if(origin){res.set('Access-Control-Allow-Origin',origin);res.vary('Origin');res.set('Access-Control-Allow-Headers','Authorization,Content-Type');res.set('Access-Control-Allow-Methods','GET,HEAD,POST,PUT,PATCH,DELETE,OPTIONS');}
+   if(req.method==='OPTIONS')return res.status(204).end();return next();
+  });
+  // Keep the existing Render health contract during a future database switch.
+  if(config.purpose==='production')app.get('/api/health',async(_req,res)=>{
+   let readyState=0;
+   if(ready&&supervisor?.healthy()!==false){
+    try{await pool.query('SELECT 1');readyState=1;}catch{}
+   }
+   const health=getHealthStatus(readyState);
+   return res.status(health.httpStatus).json(health.body);
+  });
+  app.get('/health',(_req,res)=>res.json({status:'ok',storage:'postgres',purpose:config.purpose,productionReady:false}));
+  app.get('/ready',async(_req,res)=>{
+   if(!ready||supervisor?.healthy()===false)return res.status(503).json({status:'unavailable',productionReady:false});
+   try{await pool.query('SELECT 1');return res.json({status:'ready-for-private-staging',productionReady:false});}catch{return res.status(503).json({status:'unavailable',productionReady:false});}
+  });
+  if(config.paymentRecovery!==undefined){
+   const options=config.paymentRecovery;
+   if(config.database.expectedDatabase!=='asanrides_stage'||options?.testOnly!==true||options.environment!=='sandbox'||!options.webhookSecret?.trim?.())throw fail('SQL_SANDBOX_RECOVERY_CONFIGURATION_REQUIRED');
+   const router=createPaymentWebhookRouter(pool,options);
+   supervisor=createPaymentSupervisor(createPaymentRecovery(pool,options));
+   app.use('/api/webhooks/razorpay/test',router);
+  }
+  if(payments){
+   if(supervisor)throw fail('SQL_MIXED_PAYMENT_MODE');
+   app.use(payments.webhookPath,payments.webhook);
+   supervisor=payments.supervisor;
+  }
+  app.use(express.json({limit:'64kb'}));
+  if(config.purpose==='fresh-app-staging'){
+   const getRoutes=new Set(['/api/parent/me','/api/driver-auth/me','/api/admin-auth/me',
+    '/api/admin/dashboard','/api/admin/analytics','/api/admin/drivers','/api/admin/logs',
+    '/api/institute-admin','/api/institute/auth/me','/api/institute/auth/status','/api/institute/transport-policy']);
+   for (const module of ['Vehicles', 'Drivers', 'Students', 'Parents', 'Routes', 'Trips', 'Refunds', 'Settings']) {
+    getRoutes.add('/api/institute/records/' + module);
+   }
+   const loginRoutes=new Set(['/api/parent-auth/send-login-otp','/api/parent-auth/verify-login-otp',
+    '/api/driver-auth/send-login-otp','/api/driver-auth/verify-login-otp','/api/admin-auth/login','/api/institute/auth/sign-in']);
+   app.use((req,res,next)=>{
+    if(['GET','HEAD'].includes(req.method)&&getRoutes.has(req.path))return next();
+    if(req.method==='POST'&&loginRoutes.has(req.path)){
+     const email=req.body?.data?.email??req.body?.email;
+     if(typeof email!=='string'||!/^[a-z0-9][a-z0-9._+-]{0,63}@example\.invalid$/.test(email))
+      return res.status(403).json({success:false,code:'SQL_STAGING_FICTIONAL_ACCOUNT_REQUIRED'});
+     if(req.body?.data&&req.body?.email!==undefined)
+      return res.status(400).json({success:false,code:'SQL_STAGING_AMBIGUOUS_LOGIN_INPUT'});
+     return next();
+    }
+    return res.status(501).json({success:false,code:'SQL_STAGING_WORKFLOW_HOLD'});
+   });
+  }
+  const tracking=['isolated-staging','production'].includes(config.purpose)?config.tracking:undefined;
+  const finance=payments?{...payments.finance,
+   school:{routeEstimator:config.financeRouting?.school},
+   commute:{getRoute:config.financeRouting?.commute}}:undefined;
+  bundle=attachFeatures(app,pool,{auth:config.auth,workers:config.workers,tracking,finance});
+  if(!bundle.auth)throw fail('SQL_AUTHENTICATION_CONFIGURATION_REQUIRED');
+  mountStagingManagement(app,bundle);
+  // Unconverted routes cannot reach the shipping MongoDB backend.
+  app.use((_req,res)=>res.status(501).json({success:false,code:'SQL_STAGING_WORKFLOW_HOLD',message:'This operation is awaiting PostgreSQL staging integration.'}));
+  app.use((error,_req,res,_next)=>res.status(error?.type==='entity.too.large'?413:error?.type==='entity.parse.failed'?400:503).json({success:false,message:'Unable to process this request.'}));
+  server=createHttpServer(app);
+  if(bundle.tracking){
+   io=new SocketServer(server,{
+    cors:{origin:[...config.origins]},
+    allowRequest:(request,callback)=>{
+     const origin=request.headers.origin;
+     callback(null,!origin||config.origins.has(origin));
+    },
+   });
+   if(config.purpose==='production')io.of('/').use((_socket,next)=>next(new Error('Tracking namespace required')));
+   trackingSockets=bundle.tracking.prepareSockets(io);
+  }
+  await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(config.port,config.host,()=>{server.off('error',reject);resolve();});});
+  supervisor?.start();
+  trackingSockets?.start();
+  ready=true;
+  return Object.freeze({address:server.address(),close,scope:config.purpose,productionReady:false});
+ }catch(error){await close();throw error;}
+}

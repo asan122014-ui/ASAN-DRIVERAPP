@@ -1,0 +1,90 @@
+import {createHash} from 'node:crypto';
+import {monthEnd} from '../../services/paymentRules.js';
+
+const mongoId = /^[0-9a-f]{24}$/;
+const key = (...parts) => createHash('sha256').update(JSON.stringify(parts)).digest('hex').slice(0,24);
+const held = (code='BOOKING_ACTIVATION_HOLD') => Object.assign(new Error('Payment needs review before the ride can be activated.'),{code,status:409});
+
+function idsFor(booking) {
+ const ids = Array.isArray(booking.childIds) && booking.childIds.length ? booking.childIds : [booking.childId];
+ if (!ids.length || ids.length > 20 || ids.some(id=>typeof id!=='string'||!mongoId.test(id)) || new Set(ids).size!==ids.length ||
+     (booking.childId && !ids.includes(booking.childId))) throw held();
+ return [...ids].sort();
+}
+
+async function queueNotice(client,{booking,kind,recipient,now,availableTokens}) {
+ const id=key('booking-paid',booking._id,kind);
+ const title=kind==='parent'?'Payment received':'Parent payment confirmed';
+ const message=kind==='parent'?'Your monthly ride service is now active.':'The monthly ride service is active. Open your app for the booking details.';
+ const meta={bookingId:booking._id};
+ await client.query(
+  `INSERT INTO asan_app.notifications ("_id",parent,driver,"recipientType","notificationKey",title,message,type,meta,"createdAt","updatedAt")
+    VALUES ($1,$2,$3,$4,'BOOKING_PAID',$5,$6,'payment_received',$7::jsonb,$8,$8)`,
+  [id,kind==='parent'?recipient:null,kind==='driver'?recipient:null,kind,title,message,JSON.stringify(meta),now]);
+ const tokens=[...new Set((Array.isArray(availableTokens)?availableTokens:[]).filter(t=>typeof t==='string'&&t.trim()&&t.length<=8192))];
+ for(let offset=0;offset<tokens.length;offset+=500){
+  const data={...meta,notificationId:id,notificationKey:'BOOKING_PAID',type:'payment_received',recipientType:kind};
+  await client.query(
+   `INSERT INTO asan_app.pushdeliveries ("_id","recipientType",tokens,notification,data,"availableAt","expiresAt","createdAt","updatedAt")
+     VALUES ($1,$2,$3::jsonb,$4::jsonb,$5::jsonb,$6,$7,$6,$6)`,
+   [key('booking-paid-push',id,offset),kind,JSON.stringify(tokens.slice(offset,offset+500)),JSON.stringify({title:'ASAN Rides',body:'You have a ride or account update. Open ASAN Rides to view it.'}),JSON.stringify(data),now,new Date(+now+86400000)]);
+ }
+}
+
+// The caller owns a single transaction and has already locked current Parent,
+// eligible Captain, booking and payment, then written the verified capture.
+// A rejected/failed step rolls back the payment, service, payouts and outbox.
+export function createBookingActivation({ensureBookingPayouts}={}) {
+ if(typeof ensureBookingPayouts!=='function')throw new TypeError('Atomic payout schedule is required');
+ return async function finalizeCaptured(client,{booking,payment,actor,receipt,now}){
+  now=new Date(now);
+  if(!Number.isFinite(+now)||!booking||!payment||actor?._id!==booking.parentId||
+     payment.bookingId!==booking._id||payment.parentId!==actor._id||
+     booking.status!=='awaiting_payment'||booking.paidAt||booking.couponAppliedAt||!booking.assignedDriverId||
+     !/^pay_[A-Za-z0-9]+$/.test(receipt?.id??receipt?.paymentId??''))throw held();
+  const wallet=(await client.query(`SELECT "paymentId",status,"paidAt","orderId" FROM asan_app.bookingpayments
+       WHERE "_id"=$1 AND "bookingId"=$2 AND "parentId"=$3 FOR UPDATE`,[payment._id,booking._id,actor._id])).rows[0];
+  const confirmedId=receipt.id??receipt.paymentId;
+  if(wallet?.status!=='PAID'||wallet.paymentId!==confirmedId||!wallet.paidAt||wallet.orderId!==payment.orderId)throw held();
+  const parent=(await client.query(`SELECT "_id","driverId","driverIds","fcmTokens" FROM asan_app.parents
+       WHERE "_id"=$1 AND "isActive"=true AND "deletedAt" IS NULL AND "accountSource"='individual' AND "instituteId" IS NULL FOR UPDATE`,[actor._id])).rows[0];
+  const driver=(await client.query(`SELECT "driverId","fcmTokens" FROM asan_app.drivers WHERE "driverId"=$1 AND status='approved'
+       AND "isActive"=true AND "deletedAt" IS NULL AND "accountSource"='individual' AND "instituteId" IS NULL FOR SHARE`,[booking.assignedDriverId])).rows[0];
+  if(!parent||!driver)throw held();
+  const ids=idsFor(booking);if(booking.quote?.childCount!==ids.length)throw held('BOOKING_CHILDREN_REVIEW');
+  const children=(await client.query(`SELECT "_id","activeBookingId","driverId" FROM asan_app.children
+      WHERE "_id"=ANY($1::text[]) AND "parentId"=$2 AND "accountSource"='individual' AND "instituteId" IS NULL
+        AND "isActive"=true AND "deletedAt" IS NULL ORDER BY "_id" FOR UPDATE`,[ids,parent._id])).rows;
+  if(children.length!==ids.length)throw held('BOOKING_CHILDREN_REVIEW');
+  // Do not overwrite another booking's active child assignment. For a renewal,
+  // an already ended prior booking may still have a link before worker cleanup.
+  for(const child of children){
+   if(!child.activeBookingId) {
+    if(child.driverId&&child.driverId!==driver.driverId)throw held('BOOKING_CHILD_ASSIGNMENT_REVIEW');
+    continue;
+   }
+   if(child.activeBookingId!==booking.renewedFromBookingId)throw held('BOOKING_CHILD_ASSIGNMENT_REVIEW');
+   // Own Parent lock excludes concurrent same-parent booking activation. The
+   // expiry worker independently clears only the exact prior booking link.
+   const source=(await client.query(`SELECT "parentId","serviceEndsAt",status FROM asan_app.bookings WHERE "_id"=$1`,[child.activeBookingId])).rows[0];
+   if(source?.parentId!==parent._id||!['active','expired'].includes(source.status)||!source.serviceEndsAt||+new Date(source.serviceEndsAt)>+now)
+    throw held('BOOKING_CHILD_ASSIGNMENT_REVIEW');
+  }
+  const ends=monthEnd(now);
+  const active=(await client.query(`UPDATE asan_app.bookings SET "paymentId"=$1,"paidAt"=$2,"serviceStartsAt"=$2,
+      "serviceEndsAt"=$3,status='active',"updatedAt"=$2 WHERE "_id"=$4 AND "parentId"=$5 AND status='awaiting_payment'
+      AND "couponAppliedAt" IS NULL AND "paidAt" IS NULL RETURNING "_id"`,[payment._id,now,ends,booking._id,parent._id])).rows[0];
+  if(!active)throw held();
+  await client.query(`UPDATE asan_app.children SET "driverId"=$1,"activeBookingId"=$2,"updatedAt"=$3
+    WHERE "_id"=ANY($4::text[]) AND "parentId"=$5`,[driver.driverId,booking._id,now,ids,parent._id]);
+  const driverIds=[...new Set([...(Array.isArray(parent.driverIds)?parent.driverIds:[]),parent.driverId,driver.driverId]
+    .filter(v=>typeof v==='string'&&v.trim()).map(v=>v.trim().toUpperCase()))];
+  await client.query(`UPDATE asan_app.parents SET "driverId"=coalesce(nullif("driverId",''),$1),"driverIds"=$2::jsonb,"updatedAt"=$3 WHERE "_id"=$4`,
+    [driver.driverId,JSON.stringify(driverIds),now,parent._id]);
+  const payouts=await ensureBookingPayouts(client,booking._id);
+  if(payouts?.ids?.length!==2)throw held('BOOKING_PAYOUT_REVIEW');
+  await queueNotice(client,{booking,kind:'parent',recipient:parent._id,now,availableTokens:parent.fcmTokens});
+  await queueNotice(client,{booking,kind:'driver',recipient:driver.driverId,now,availableTokens:driver.fcmTokens});
+  return {bookingId:booking._id,status:'active',serviceEndsAt:ends};
+ };
+}
