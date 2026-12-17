@@ -545,7 +545,7 @@ const driverSchema =
 
         heading: {
           type: Number,
-          default: null,
+          default: 0,
           min: 0,
           max: 360,
         },
@@ -736,7 +736,7 @@ driverSchema.methods.updateLiveLocation =
     lng,
     eta = "--",
     speed = 0,
-    heading = null,
+    heading = 0,
     accuracy = null,
   }) {
     const latitude =
@@ -797,9 +797,15 @@ driverSchema.methods.updateLiveLocation =
         ),
 
       heading:
-        heading === null || heading === undefined || heading === ""
-          ? null
-          : Math.min(360, Math.max(0, Number(heading) || 0)),
+        Math.min(
+          360,
+          Math.max(
+            0,
+            Number(
+              heading
+            ) || 0
+          )
+        ),
 
       accuracy:
         accuracy ===

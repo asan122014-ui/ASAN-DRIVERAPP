@@ -11,9 +11,6 @@ export async function instituteMapData(name) {
     Child.find({ instituteId: institute._id, accountSource: 'institute' }).select('_id name location dropLocationCoords pickupLocation dropoffLocation driverId').lean(),
     Record.find({ instituteName: name, module: 'Routes' }).select('id data stops').lean(),
   ]);
-  return formatInstituteMapData(institute,drivers,children,routes);
-}
-export function formatInstituteMapData(institute,drivers,children,routes) {
   const vehicles = drivers.filter(driver => validPoint(driver.lastLocation) && driver.lastLocation.updatedAt).map(driver => ({ id: String(driver._id), 'Vehicle number': driver.vehicleNumber, Driver: driver.name, 'ASAN ID': driver.driverId, Latitude: driver.lastLocation.lat, Longitude: driver.lastLocation.lng, 'Speed (km/h)': driver.lastLocation.speed, 'Trip status': driver.currentStatus === 'on_trip' ? 'On route' : 'Idle', updatedAt: driver.lastLocation.updatedAt, stale: Date.now() - new Date(driver.lastLocation.updatedAt).getTime() > 120000, 'Student count': driver.studentsAssigned }));
   const points = [];
   const add = (id, kind, label, position, address) => { if (validPoint(position)) points.push({ id, kind, label, position, address }); };

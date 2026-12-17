@@ -8,9 +8,7 @@
     "dev": "node --watch server.js",
     "start": "npm run start:postgres-render",
     "check:postgres-render": "node runtime/postgres/checkRenderCandidate.mjs",
-    "start:postgres-render": "node --env-file=/etc/secrets/asan-postgres-production.env --env-file=/etc/secrets/asan-rds-trust.env runtime/postgres/renderProductionStart.mjs",
-    "start:postgres-stage": "node runtime/postgres/cli.js serve",
-    "migrate:postgres-stage": "node runtime/postgres/cli.js migrate"
+    "start:postgres-render": "node --env-file=/etc/secrets/asan-postgres-production.env --env-file=/etc/secrets/asan-rds-trust.env runtime/postgres/renderProductionStart.mjs"
   },
   "keywords": [
     "asan",

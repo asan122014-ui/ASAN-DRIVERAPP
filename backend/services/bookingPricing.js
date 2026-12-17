@@ -10,6 +10,15 @@ export function roundMonthlyTotal(value) {
 }
 
 export function quoteForDistance(distanceKm, vehicleType = "AUTO", childCount = 1, workingDays = 26, pricingVersion = CURRENT_PRICING_VERSION) {
+  return calculateFare(distanceKm, vehicleType, childCount, workingDays, pricingVersion, 2);
+}
+
+export function quoteSingleRiderForDistance(distanceKm, vehicleType, workingDays, legs) {
+  if (legs !== 1 && legs !== 2) throw new Error("Invalid trip direction");
+  return calculateFare(distanceKm, vehicleType, 1, workingDays, CURRENT_PRICING_VERSION, legs);
+}
+
+function calculateFare(distanceKm, vehicleType, childCount, workingDays, pricingVersion, legs) {
   const distance = Number(distanceKm);
   const days = Number(workingDays);
   const children = Number(childCount);
@@ -19,7 +28,7 @@ export function quoteForDistance(distanceKm, vehicleType = "AUTO", childCount = 
   const current = pricingVersion === CURRENT_PRICING_VERSION;
   const ratePerKm = normalizedVehicle === "VAN" ? (current ? 18 : 16) : normalizedVehicle === "AUTO" ? (current ? 16 : 14) : null;
   if (!ratePerKm) throw new Error("Vehicle type must be AUTO or VAN");
-  const baseDistanceCharge = distance * 2 * ratePerKm * days;
+  const baseDistanceCharge = distance * legs * ratePerKm * days;
   const additionalChildCharge = Math.max(children - 1, 0) * 500;
   const platformFeeRate = current ? 0.05 : 0.02;
   const baseSubtotal = baseDistanceCharge + additionalChildCharge;
