@@ -7,7 +7,7 @@ import {tripRows} from '../../institute/appTrips.js';
 import {createInstituteDeletion} from './instituteDeletion.js';
 import {saveEntity} from './entities.js';
 import {canWritePath} from '../../institute/permissions.js';
-import {formatInstituteMapData} from '../../institute/mapData.js';
+import {formatInstituteMapData} from './instituteMapFormat.js';
 import {instituteBillingMonth} from '../../institute/fixedFees.js';
 import {resolveInstituteRecordLink} from './instituteLinks.js';
 
