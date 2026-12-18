@@ -13,6 +13,7 @@ import {freshAppStagingConfig,verifyFreshAppStagingDatabase} from './freshAppSta
 import {prepareLivePaymentStartup} from './livePaymentStartup.js';
 import {productionPaymentMode} from './productionPaymentMode.js';
 import {getHealthStatus} from '../../services/healthStatus.js';
+import {assertReviewedInstituteDocumentActivation} from './renderInstituteDocuments.js';
 
 const fail=code=>Object.assign(new Error(code),{code});
 export function stagingConfig(input){
@@ -35,6 +36,7 @@ export async function startFreshPostgresAppStaging(input,deps={}){
 }
 
 export async function startProductionPostgres(input,deps={}){
+ if(input?.instituteEnrollmentDocuments?.enabled===true)assertReviewedInstituteDocumentActivation();
  // Connectivity and catalog checks use renderProductionReadback, not this
  // listener. This runtime mounts live checkout and starts reconciliation.
  if(process.env.ASAN_POSTGRES_CUTOVER!=='enabled')throw fail('SQL_PRODUCTION_CUTOVER_HELD');
@@ -59,8 +61,8 @@ export async function startProductionPostgres(input,deps={}){
 }
 
 async function startConfiguredStaging(config,{openPool=openNativePool,verifyDatabase=verifyNativeStagingDatabase,
- attachFeatures=attachPostgresFeatures,createHttpServer=createServer,preparePayments=prepareLivePaymentStartup}={}){
- let supervisor,pool,server,bundle,io,trackingSockets,closePromise,ready=false;
+ attachFeatures=attachPostgresFeatures,createHttpServer=createServer,preparePayments=prepareLivePaymentStartup,prepareInstituteEnrollmentDocuments}={}){
+ let supervisor,pool,server,bundle,io,trackingSockets,documentService,closePromise,ready=false;
  function close(){
   if(closePromise)return closePromise;
   closePromise=(async()=>{ready=false;
@@ -70,7 +72,8 @@ async function startConfiguredStaging(config,{openPool=openNativePool,verifyData
   if(server?.listening)await new Promise(resolve=>{const deadline=setTimeout(()=>server.closeAllConnections(),10000);deadline.unref();server.close(()=>{clearTimeout(deadline);resolve();});server.closeIdleConnections();});
   await drained;
   if(bundle?.workers)await bundle.workers.stop();
-  if(pool)await pool.end();
+  try{await documentService?.close();}
+  finally{if(pool)await pool.end();}
   })();return closePromise;
  }
  try{
@@ -138,9 +141,26 @@ async function startConfiguredStaging(config,{openPool=openNativePool,verifyData
   const finance=config.purpose==='production'?{...(payments?.finance??{productionPaymentsDisabled:true}),
    school:{routeEstimator:config.financeRouting?.school},
    commute:{getRoute:config.financeRouting?.commute}}:undefined;
-  bundle=attachFeatures(app,pool,{auth:config.auth,workers:config.workers,tracking,finance});
+  const documentConfig=config.instituteEnrollmentDocuments;
+  const documentsEnabled=config.purpose==='production'&&documentConfig?.enabled===true;
+  let documentSessionConfig;
+  let auth=config.auth;
+  if(documentsEnabled){
+   assertReviewedInstituteDocumentActivation();
+   if(!auth?.sessions||typeof prepareInstituteEnrollmentDocuments!=='function')throw fail('SQL_INSTITUTE_DOCUMENT_SERVICE_INVALID');
+   auth={...auth,sessions:{...auth.sessions,installInstituteDocumentSessionConfig(value){
+    if(documentSessionConfig)throw fail('SQL_INSTITUTE_DOCUMENT_SERVICE_INVALID');
+    documentSessionConfig=value;
+   }}};
+  }
+  bundle=attachFeatures(app,pool,{auth,workers:config.workers,tracking,finance});
   if(!bundle.auth)throw fail('SQL_AUTHENTICATION_CONFIGURATION_REQUIRED');
-  mountStagingManagement(app,bundle);
+  if(documentsEnabled){
+   if(typeof documentSessionConfig?.verifyInstituteClaims!=='function')throw fail('SQL_INSTITUTE_DOCUMENT_SERVICE_INVALID');
+   try{documentService=await prepareInstituteEnrollmentDocuments({pool,...documentSessionConfig});}
+   catch{throw fail('SQL_INSTITUTE_DOCUMENT_SERVICE_INVALID');}
+  }
+  mountStagingManagement(app,bundle,{instituteDocuments:{enabled:documentsEnabled,service:documentService,readOrigin:documentConfig?.readOrigin}});
   // Unconverted routes cannot reach the shipping MongoDB backend.
   app.use((_req,res)=>res.status(501).json({success:false,code:'SQL_STAGING_WORKFLOW_HOLD',message:'This operation is awaiting PostgreSQL staging integration.'}));
   app.use((error,_req,res,_next)=>res.status(error?.type==='entity.too.large'?413:error?.type==='entity.parse.failed'?400:503).json({success:false,message:'Unable to process this request.'}));

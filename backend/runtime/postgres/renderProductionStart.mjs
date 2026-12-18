@@ -6,6 +6,8 @@ import {productionPaymentMode} from './productionPaymentMode.js';
 import {createStagingEmailAdapter} from './email.js';
 import {createParentRouteEstimator} from '../../services/postgresParentRoutes.js';
 import {postgresTripPhotoStorageFromEnvironment} from '../../services/postgresTripPhotoStorage.js';
+import {createRenderInstituteDocumentsPlan} from './renderInstituteDocuments.js';
+import {assertInstituteBridgeFeatureOff} from './instituteBridgeLedger.js';
 
 
 const apiOrigin='https://asan-driverapp.onrender.com';
@@ -14,9 +16,28 @@ const required=(env,name)=>{const value=env[name];if(typeof value!=='string'||!v
 const key=(env,name)=>{const value=required(env,name);if(!/^(?:[a-f0-9]{2}){32,64}$/i.test(value))throw fault('SQL_RENDER_RELEASE_KEY_INVALID');return Buffer.from(value,'hex');};
 const httpsOrigin=value=>{try{const url=new URL(value);return url.protocol==='https:'&&url.origin===value;}catch{return false;}};
 
+const instituteOrigin='https://institute.asanrides.com';
+function productionInstituteInviteOptions(env,{email,from,origins}){
+ const mode=env.ASAN_PRODUCTION_INSTITUTE_INVITATIONS;
+ const staffMode=env.ASAN_PRODUCTION_INSTITUTE_STAFF_INVITATIONS;
+ if(staffMode!==undefined&&staffMode!=='disabled'&&staffMode!=='enabled')throw fault('SQL_PRODUCTION_INSTITUTE_INVITATIONS_INVALID');
+ if(mode===undefined||mode==='disabled'){
+  if(staffMode==='enabled')throw fault('SQL_PRODUCTION_INSTITUTE_INVITATIONS_INVALID');
+  return {};
+ }
+ if(mode!=='enabled'||!origins.includes(instituteOrigin)||typeof email?.sendEmail!=='function')throw fault('SQL_PRODUCTION_INSTITUTE_INVITATIONS_INVALID');
+ return {staff:{invitations:{origin:instituteOrigin,allowTenantStaffInvitations:staffMode==='enabled',async deliver({email:to,invitationUrl,idempotencyKey,signal}={}){
+  if(typeof invitationUrl!=='string'||!invitationUrl.startsWith(instituteOrigin)||!/^\/#invite=[a-f0-9]{64}$/.test(invitationUrl.slice(instituteOrigin.length))||!/^institute-invite\/[a-f0-9]{24}$/.test(idempotencyKey??''))throw fault('SQL_PRODUCTION_INSTITUTE_INVITATIONS_INVALID');
+  const subject='Your ASAN Rides Institute invitation';
+  const id=await email.sendEmail({from,to:[to],subject,text:subject+'\n\n'+invitationUrl+'\n\nIf you did not expect this email, you can ignore it.'},idempotencyKey,{signal});
+  return {accepted:true,id};
+ }}}};
+}
+
 export function renderProductionConfig(env=process.env){
  if(env.RENDER!=='true'||env.IS_PULL_REQUEST!=='false'||env.RENDER_SERVICE_TYPE!=='web'||
    !/^srv-[a-z0-9]+(?:-[a-z0-9]+)*$/.test(env.ASAN_PRODUCTION_RENDER_SERVICE_ID??'')||env.RENDER_SERVICE_ID!==env.ASAN_PRODUCTION_RENDER_SERVICE_ID||env.RENDER_EXTERNAL_URL!==apiOrigin)throw fault('SQL_RENDER_RELEASE_WRONG_SERVICE');
+ assertInstituteBridgeFeatureOff(env);
  if(env.ASAN_POSTGRES_CUTOVER!=='enabled')throw fault('SQL_PRODUCTION_CUTOVER_HELD');
  productionPaymentMode(env);
  if(!/^[0-9]{1,5}$/.test(env.PORT??'')||Number(env.PORT)<1||Number(env.PORT)>65535||
@@ -34,7 +55,7 @@ export function renderProductionConfig(env=process.env){
  return {
   purpose:'production',deploymentTarget:'render',host:'0.0.0.0',port:Number(env.PORT),origins,database,paymentEnv:env,
   auth:{sessions:{secret:session},otp:{secret:otp,deliver:email.deliverOtp},
-   parent:{securityEmailFrom:sender,accountActions:{estimateRoute}},driver:{rejectionSecret:rejection}},
+   parent:{securityEmailFrom:sender,accountActions:{estimateRoute}},driver:{rejectionSecret:rejection},...productionInstituteInviteOptions(env,{email,from:sender,origins})},
   tracking:{productionEnabled:true,photoStorage:postgresTripPhotoStorageFromEnvironment(env)},
   financeRouting:{
    school:async(pickup,drop,{signal}={})=>{const value=await estimateRoute({pickup,drop,signal});return {distanceKm:value.routeDistance,durationMinutes:value.estimatedDuration};},
@@ -43,11 +64,13 @@ export function renderProductionConfig(env=process.env){
  };
 }
 
-export async function runRenderProduction(env=process.env){
+export async function runRenderProduction(env=process.env,{prepareVerifiedInstituteDocumentPool}={}){
  const config=renderProductionConfig(env);
+ const documentPlan=createRenderInstituteDocumentsPlan(env,{prepareVerifiedInstituteDocumentPool});
  const relay=await openRenderProductionRelay(env);
  try{
-  const runtime=await startProductionPostgres({...config,database:{...config.database,productionRelayPort:relay.port}});
+  const runtime=await startProductionPostgres({...config,database:{...config.database,productionRelayPort:relay.port},
+   ...(documentPlan.config?{instituteEnrollmentDocuments:documentPlan.config}:{})},documentPlan.deps);
   let closing;
   return {...runtime,close:()=>closing??=(async()=>{try{await runtime.close();}finally{await relay.close();}})()};
  }catch(error){

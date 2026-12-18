@@ -1,12 +1,13 @@
 import express from 'express';
 import {canWritePath,canWriteModule} from '../../institute/permissions.js';
 import {postgresAdminOperation} from '../../persistence/postgres/adminHttp.js';
+import {mountSqlInstituteDocuments} from './instituteDocumentsHttp.js';
 
 const respond=work=>async(req,res)=>{try{const value=await work(req);res.json(value);}catch(error){const status=[400,401,403,404,409,429,502,503].includes(error?.status)?error.status:503;res.status(status).json({success:false,message:status===503?'This operation is temporarily unavailable.':error.message});}};
 
 // SQL-only management routes. No legacy routers, provider SDK initialization,
 // cached-GPS replay, Mongo models as repositories, or database fallback.
-export function mountStagingManagement(app,bundle){
+export function mountStagingManagement(app,bundle,{instituteDocuments={}}={}){
  const admin=express.Router();admin.use(bundle.auth.staff.requireAdmin);
  admin.get('/drivers/:id/documents/:field',respond(req=>{
   if(!bundle.auth.driver.registration)throw Object.assign(new Error('Protected registration storage is unavailable.'),{status:503});
@@ -25,6 +26,7 @@ export function mountStagingManagement(app,bundle){
 
  const panel=express.Router();panel.use(bundle.auth.staff.requireInstitute);
  panel.use((req,res,next)=>{if(!['GET','HEAD'].includes(req.method)&&!canWritePath(req.user.role,req.path))return res.status(403).json({message:'Your role cannot perform this action.'});return next();});
+ mountSqlInstituteDocuments(panel,instituteDocuments);
  const records=bundle.instituteRecords;
  const moduleWrite=(req,res,next)=>canWriteModule(req.user.role,req.params.module)?next():res.status(403).json({message:'Your role cannot modify this module.'});
  panel.get('/records/:module',respond(async req=>{

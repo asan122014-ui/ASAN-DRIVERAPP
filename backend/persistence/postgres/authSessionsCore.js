@@ -23,7 +23,8 @@ const DAY=86400000;
 const dbTenant=row=>row.instituteId||null;
 const actorOf=row=>{const {deletedAt,...publicFields}=row;return {...publicFields,id:row._id,sessionVersion:Number(row.sessionVersion??0)};};
 
-export function createPostgresAuthSessions(pool,{secret,clock=Date.now,mobileAccessSeconds=900,staffAccessSeconds=1800,absoluteMs=30*DAY,idleMs=7*DAY}={}){
+export function createPostgresAuthSessions(pool,{secret,clock=Date.now,mobileAccessSeconds=900,staffAccessSeconds=1800,absoluteMs=30*DAY,idleMs=7*DAY,installInstituteDocumentSessionConfig}={}){
+ if(installInstituteDocumentSessionConfig!==undefined&&typeof installInstituteDocumentSessionConfig!=='function')throw new TypeError('Invalid Institute document session composition callback');
  if(typeof pool?.connect!=='function'||typeof pool?.query!=='function')throw new TypeError('A PostgreSQL connection pool is required');
  if(!(typeof secret==='string'||Buffer.isBuffer(secret))||Buffer.byteLength(secret)<32)throw new TypeError('An explicit SQL authentication key is required');
  for(const [value,max] of [[mobileAccessSeconds,900],[staffAccessSeconds,1800],[absoluteMs,30*DAY],[idleMs,7*DAY]])if(!Number.isSafeInteger(value)||value<1||value>max)throw new TypeError('Invalid SQL session lifetime');
@@ -139,6 +140,18 @@ export function createPostgresAuthSessions(pool,{secret,clock=Date.now,mobileAcc
    });
   }
   return {success:true};
+ }
+ // Explicit capability handoff to trusted document composition only. The regular
+ // session object, app locals, and HTTP handlers do not acquire this verifier.
+ if(installInstituteDocumentSessionConfig){
+  function verifyInstituteClaims(token){
+   const d=claims(token,'institute');
+   if(![d.id,d.sid,d.instituteId].every(v=>typeof v==='string'&&idPattern.test(v))||d.sv<0||d.exp<1||!['Institute Admin','Transport Manager'].includes(d.role))throw invalid();
+   // Signature/issuer/audience/clock are verified above. The document SQL
+   // transaction separately re-checks the exact current, unrevoked session.
+   return Object.freeze({id:d.id,sid:d.sid,sv:d.sv,exp:d.exp,tokenType:d.tokenType,instituteId:d.instituteId,role:d.role});
+  }
+  installInstituteDocumentSessionConfig(Object.freeze({verifyInstituteClaims,idleMs}));
  }
  return Object.freeze({issueSession,issueAccess,verifyAccess,refreshSession,revokeSession});
 }

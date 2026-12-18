@@ -8,14 +8,17 @@ const text=(value,max,label)=>{if(typeof value!=='string'||!value.trim()||value.
 const tokenHash=value=>{if(typeof value!=='string'||!/^[a-f0-9]{64}$/.test(value))throw fault('This invitation is unavailable.',404);return hash(value);};
 const publicInvite=row=>({id:row.id,email:row.email,role:row.role,instituteId:row.institute_id,instituteName:row.institute_name,status:row.status,expiresAt:row.expires_at});
 
-export function createPostgresInstituteInvitations(pool,{sessions,otp,deliver,origin,now=Date.now,deliveryTimeoutMs=10000}={}){
+export function createPostgresInstituteInvitations(pool,{sessions,otp,deliver,origin,now=Date.now,deliveryTimeoutMs=10000,allowTenantStaffInvitations=true}={}){
  if(!pool?.connect||!sessions?.issueAccess||!otp?.issue||!otp?.consume||typeof deliver!=='function')throw TypeError('Explicit SQL invitation dependencies required');
  const url=new URL(origin);if(url.protocol!=='https:'||url.origin!==origin||url.username||url.password)throw TypeError('Explicit HTTPS invitation origin required');
+ if(typeof allowTenantStaffInvitations!=='boolean')throw TypeError('Explicit tenant staff invitation mode must be boolean');
+ const requireIssuerLane=kind=>{if(kind==='institute'&&!allowTenantStaffInvitations)throw fault('Tenant staff invitations are unavailable.',503,'INSTITUTE_STAFF_INVITATION_HELD');};
  if(!Number.isInteger(deliveryTimeoutMs)||deliveryTimeoutMs<1||deliveryTimeoutMs>10000)throw TypeError('Invalid delivery timeout');
  const date=()=>{const value=Number(now());if(!Number.isFinite(value))throw TypeError('Invalid invitation clock');return new Date(value);};
  async function tx(work){const client=await pool.connect();try{await client.query('BEGIN');const result=await work(client);await client.query('COMMIT');return result;}catch(error){await client.query('ROLLBACK').catch(()=>{});if(error.code==='23505')throw fault('An account or active invitation already exists.',409);throw error;}finally{client.release();}}
  async function audit(client,row,status){await client.query('INSERT INTO asan_app.admin_activity_events("_id",collection,entity,operation,"recordId",details,"changedFields","occurredAt") VALUES($1,\'institute_invitations\',\'Institute invitation\',\'update\',$2,$3::jsonb,\'["status"]\'::jsonb,$4)',[randomBytes(16).toString('hex'),row.id,JSON.stringify({role:row.role,instituteName:row.institute_name,status}),date()]);}
  async function issuer(client,kind,id,version,instituteId){
+  requireIssuerLane(kind);
   if(kind==='admin'){
    const row=(await client.query('SELECT * FROM asan_app.admins WHERE "_id"=$1 FOR SHARE',[id])).rows[0];
    if(!row||row.isActive!==true||row.role!=='superadmin'||Number(row.sessionVersion)!==Number(version))throw fault('Superadmin authorization is required.',403);
@@ -25,8 +28,9 @@ export function createPostgresInstituteInvitations(pool,{sessions,otp,deliver,or
   if(!row||row.deletedAt||row.isActive!==true||row.role!=='Institute Admin'||row.tenant!==instituteId||Number(row.sessionVersion)!==Number(version))throw fault('Current institute administrator authorization is required.',403);
   return row;
  }
- async function expire(client=pool){await client.query("UPDATE asan_app.institute_invitations SET status='expired',updated_at=$1 WHERE id IN (SELECT id FROM asan_app.institute_invitations WHERE status IN ('pending','ready') AND expires_at<=$1 LIMIT 100 FOR UPDATE SKIP LOCKED)",[date()]);}
+ async function expire(client=pool){await client.query("UPDATE asan_app.institute_invitations SET status='expired',updated_at=$1 WHERE id IN (SELECT id FROM asan_app.institute_invitations WHERE status IN ('pending','ready') AND expires_at<=$1 AND ($2::boolean OR issuer_kind='admin') LIMIT 100 FOR UPDATE SKIP LOCKED)",[date(),allowTenantStaffInvitations]);}
  async function create(kind,actor,body){
+  requireIssuerLane(kind);
   const email=emailOf(body?.email),role=kind==='admin'?'Institute Admin':body?.role;
   if(kind==='institute'&&!staffRoles.has(role))throw fault('Choose a permitted staff role.',403);
   const id=randomBytes(12).toString('hex'),token=randomBytes(32).toString('hex');
@@ -86,7 +90,7 @@ export function createPostgresInstituteInvitations(pool,{sessions,otp,deliver,or
    return{token:session.token,user:{id,_id:id,name,email,role:current.role,instituteId:tenant._id,instituteName:tenant.name,instituteCode:current.role==='Institute Admin'?tenant.code:'',instituteLocation:tenant.location,sessionVersion:0}};
   });
  }
- async function manage(kind,actor,{id,revoke=false}={}){return tx(async client=>{
+ async function manage(kind,actor,{id,revoke=false}={}){requireIssuerLane(kind);return tx(async client=>{
   const current=await issuer(client,kind,String(actor?.id??actor?._id??''),actor?.sessionVersion,actor?.instituteId);
   const args=kind==='admin'?[]:[current.tenant],scope=kind==='admin'?"issuer_kind='admin'":"issuer_kind='institute' AND institute_id=$1";
   if(revoke){if(typeof id!=='string'||!/^[a-f0-9]{24}$/.test(id))throw fault('Invitation not found.',404);const row=(await client.query("UPDATE asan_app.institute_invitations SET status='revoked',updated_at=CURRENT_TIMESTAMP WHERE "+scope+' AND id=$'+(args.length+1)+" AND status IN ('pending','ready') RETURNING *",[...args,id])).rows[0];if(!row)throw fault('Invitation not found.',404);await audit(client,row,'revoked');return{success:true};}
