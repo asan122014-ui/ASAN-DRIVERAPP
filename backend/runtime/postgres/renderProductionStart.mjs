@@ -1,3 +1,4 @@
+import {assertInstituteBridgeFeatureOff} from './instituteBridgeLedger.js';
 import {pathToFileURL} from 'node:url';
 import {renderProductionDatabase} from './renderProductionReadback.mjs';
 import {openRenderProductionRelay} from './renderProductionRelay.mjs';
@@ -17,6 +18,7 @@ const httpsOrigin=value=>{try{const url=new URL(value);return url.protocol==='ht
 export function renderProductionConfig(env=process.env){
  if(env.RENDER!=='true'||env.IS_PULL_REQUEST!=='false'||env.RENDER_SERVICE_TYPE!=='web'||
    !/^srv-[a-z0-9]+(?:-[a-z0-9]+)*$/.test(env.ASAN_PRODUCTION_RENDER_SERVICE_ID??'')||env.RENDER_SERVICE_ID!==env.ASAN_PRODUCTION_RENDER_SERVICE_ID||env.RENDER_EXTERNAL_URL!==apiOrigin)throw fault('SQL_RENDER_RELEASE_WRONG_SERVICE');
+ assertInstituteBridgeFeatureOff(env);
  if(env.ASAN_POSTGRES_CUTOVER!=='enabled')throw fault('SQL_PRODUCTION_CUTOVER_HELD');
  productionPaymentMode(env);
  if(!/^[0-9]{1,5}$/.test(env.PORT??'')||Number(env.PORT)<1||Number(env.PORT)>65535||
