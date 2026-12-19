@@ -1,0 +1,370 @@
+import React, { useState } from 'react';
+import GoogleMapView from './GoogleMapView';
+import {
+  Truck,
+  Zap,
+  Users,
+  UserCheck,
+  GraduationCap,
+  Route,
+  Bus,
+  CheckCircle2,
+  Flag,
+  AlertCircle,
+  IndianRupee,
+  Activity,
+  Clock,
+  CheckCircle,
+  XCircle,
+  WifiOff,
+  ArrowRight,
+  PlusCircle,
+  ExternalLink,
+  KeyRound,
+  Copy
+} from 'lucide-react';
+
+const metricLabel = value => typeof value === 'string' ? value.replaceAll('\u00e2\u201a\u00b9', '\u20b9') : value;
+
+export default function Dashboard({
+  data,
+  onNavigate,
+  onQuickAction,
+  instituteName,
+  onSelectInstitute,
+  userRole = 'Institute Admin',
+  instituteCode = '',
+  instituteLocation = null
+}) {
+  const [selectedVehicle, setSelectedVehicle] = useState(null);
+  const [copied, setCopied] = useState(false);
+
+  const codeToShow = data?.instituteCode || instituteCode;
+  const available = data?.availability || {};
+  const unavailable = 'Not available';
+  const liveTrackingReady = available.liveTracking !== false;
+  const tripDetailReady = available.tripDetails !== false;
+  const todayTripCount = data?.kpiCards?.todayTrips;
+
+  const handleCopyCode = () => {
+    if (codeToShow) {
+      navigator.clipboard.writeText(codeToShow);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2500);
+    }
+  };
+
+  const kpis = [
+    { label: 'Total Vehicles', value: data?.kpiCards?.totalVehicles ?? 0, detail: 'Registered in fleet', icon: Truck, tone: 'yellow' },
+    { label: 'Active Vehicles', value: data?.kpiCards?.activeVehicles ?? 0, detail: 'Operational today', icon: Zap, tone: 'green' },
+    { label: 'Total Drivers', value: data?.kpiCards?.totalDrivers ?? 0, detail: 'Verified staff', icon: Users, tone: 'blue' },
+    { label: 'Drivers On Duty', value: (available.liveTracking === false ? unavailable : (data?.kpiCards?.driversOnDuty ?? 0)), detail: 'Currently driving', icon: UserCheck, tone: 'green' },
+    { label: 'Students Using Transport', value: data?.kpiCards?.studentsUsingTransport ?? 0, detail: 'Enrolled students', icon: GraduationCap, tone: 'yellow' },
+    { label: 'Active Routes', value: data?.kpiCards?.activeRoutes ?? 0, detail: 'Campus network loops', icon: Route, tone: 'blue' },
+    { label: 'Today’s Trips', value: data?.kpiCards?.todayTrips ?? 0, detail: 'Scheduled morning & drop', icon: Bus, tone: 'green' },
+    { label: 'Students Picked Up', value: (available.attendance === false ? unavailable : (data?.kpiCards?.studentsPickedUp ?? 0)), detail: 'Morning check-in', icon: CheckCircle2, tone: 'green' },
+    { label: 'Students Dropped', value: (available.attendance === false ? unavailable : (data?.kpiCards?.studentsDropped ?? 0)), detail: 'Safely delivered', icon: Flag, tone: 'blue' },
+    { label: 'Pending Payments', value: (available.payments === false ? unavailable : (data?.kpiCards?.pendingPayments ?? '₹0')), detail: 'Requires collection', icon: AlertCircle, tone: 'red' },
+    { label: 'Today’s Revenue', value: (available.payments === false ? unavailable : (data?.kpiCards?.todayRevenue ?? '₹0')), detail: 'Collected today', icon: IndianRupee, tone: 'green' }
+  ];
+
+  const ops = data?.operationalStatus || {
+    vehiclesRunning: 0,
+    delayedVehicles: 0,
+    completedTrips: 0,
+    cancelledTrips: 0,
+    vehiclesOffline: 0,
+  };
+
+  const quickActions = [
+    { label: 'App enrollment', module: 'Enrollment', icon: UserCheck },
+    { label: 'Add Vehicle', module: 'Vehicles', icon: Truck },
+    { label: 'Create Route', module: 'Routes', icon: Route },
+    { label: 'Assign Vehicle', module: 'Routes', icon: Bus },
+    { label: 'View Payments', module: 'Payments', icon: IndianRupee },
+  ];
+
+  const vehicles = data?.liveVehicles || [];
+  const trips = data?.todayTripsList || [];
+
+
+  return (
+    <section className="dashboard-view">
+      {/* Welcome Banner */}
+      <div className="welcome-banner">
+        <div>
+          <p className="overview-kicker">INSTITUTE WORKSPACE</p>
+          <h2>
+            {data?.institute || instituteName || 'Select Your Institute'} <span>✦</span>
+          </h2>
+          <p>
+            A clear view of your school transport operations, people and daily activity.
+          </p>
+        </div>
+        <div className="welcome-buttons">
+          <button className="primary-btn" onClick={() => onNavigate('Live tracking')} disabled={!liveTrackingReady}>
+            <Route size={15} />
+            <span>Open Live Map</span>
+          </button>
+        </div>
+      </div>
+
+      {/* 12 KPI Cards Grid (Section 3) */}
+      <div className="kpi-grid primary-kpis">
+        {kpis.filter(kpi => ['Students Using Transport','Total Drivers','Active Routes','Pending Payments'].includes(kpi.label)).sort((a,b) => ['Students Using Transport','Total Drivers','Active Routes','Pending Payments'].indexOf(a.label)-['Students Using Transport','Total Drivers','Active Routes','Pending Payments'].indexOf(b.label)).map((kpi) => {
+          const Icon = kpi.icon;
+          return (
+            <article key={kpi.label} className={`kpi-card ${kpi.tone}`}>
+              <div className="kpi-header">
+                <span className="kpi-title">{kpi.label}</span>
+                <div className="kpi-icon-wrap">
+                  <Icon size={16} />
+                </div>
+              </div>
+              <div className="kpi-value">{metricLabel(kpi.value)}</div>
+              <div className="kpi-detail">{kpi.detail}</div>
+            </article>
+          );
+        })}
+      </div>
+
+      {/* Live Operational Status Bar (Section 3) */}
+      <div className="operational-status-bar">
+        <h3 className="section-subtitle">Live Operational Status (Today)</h3>
+        <div className="status-pills-row">
+          <div className="status-pill green">
+            <Activity size={13} className="text-emerald-500" />
+            <b>{liveTrackingReady ? (ops.vehiclesRunning ?? 0) : unavailable}</b> Running
+          </div>
+          <div className="status-pill orange">
+            <Clock size={13} className="text-amber-500" />
+            <b>{liveTrackingReady ? (ops.delayedVehicles ?? 0) : unavailable}</b> Delayed
+          </div>
+          <div className="status-pill blue">
+            <CheckCircle size={13} className="text-blue-500" />
+            <b>{ops.completedTrips}</b> Completed Trips
+          </div>
+          <div className="status-pill gray">
+            <XCircle size={13} className="text-gray-400" />
+            <b>{ops.cancelledTrips}</b> Cancelled Trips
+          </div>
+          <div className="status-pill gray">
+            <WifiOff size={13} className="text-gray-400" />
+            <b>{liveTrackingReady ? (ops.vehiclesOffline ?? 0) : unavailable}</b> Offline
+          </div>
+        </div>
+      </div>
+
+      {/* Main Dashboard Split View: Live Google Map + Alerts */}
+      <div className="dashboard-map-section">
+        {/* Live Fleet Map Card with Google Maps */}
+        <section className="card map-preview-card">
+          <div className="card-head">
+            <div>
+              <p className="eyebrow">Real-Time Fleet Tracking</p>
+              <h3>Live fleet map</h3>
+            </div>
+            <button className="text-link-btn" onClick={() => onNavigate('Live tracking')} disabled={!liveTrackingReady}>
+              <span>Full Screen Map</span>
+              <ArrowRight size={13} />
+            </button>
+          </div>
+
+          {/* Google Maps Integration */}
+          {liveTrackingReady ? <GoogleMapView
+            vehicles={vehicles}
+            selectedVehicle={selectedVehicle}
+            onSelectVehicle={setSelectedVehicle}
+            height="390px"
+            zoom={12}
+            showControls={true}
+            instituteName={data?.institute || instituteName}
+            instituteLocation={data?.instituteLocation || instituteLocation}
+          /> : <p role="status">Live vehicle tracking is not available in this release.</p>}
+        </section>
+
+        <aside className="dashboard-map-rail">
+          <section className="card"><h3>Today's activity</h3><div className="operations-row"><span>Running vehicles</span><strong>{liveTrackingReady ? (ops.vehiclesRunning ?? 0) : unavailable}</strong></div><div className="operations-row"><span>Completed trips</span><strong>{ops.completedTrips}</strong></div><div className="operations-row"><span>Today's trips</span><strong>{todayTripCount ?? trips.length}</strong></div><div className="operations-row"><button onClick={() => onNavigate('Trips')}>View trip schedule <ArrowRight size={14}/></button></div></section>
+          <section className="card"><h3>Needs attention</h3><div className="operations-row"><button onClick={() => onNavigate('Payments')}>Pending payments<small>{metricLabel((available.payments === false ? unavailable : (data?.kpiCards?.pendingPayments ?? '₹0')))}</small></button><IndianRupee size={19}/></div><div className="operations-row"><span>Delayed vehicles</span><strong>{liveTrackingReady ? (ops.delayedVehicles ?? 0) : unavailable}</strong></div><div className="operations-row"><span>Offline vehicles</span><strong>{liveTrackingReady ? (ops.vehiclesOffline ?? 0) : unavailable}</strong></div></section>
+        </aside>
+      </div>
+
+      {/* Today's Trips Section (Section 3) */}
+      <section className="card trips-section-card">
+        <div className="card-head">
+          <div>
+            <p className="eyebrow">Today’s Schedule & Operations</p>
+            <h3>Today’s Trips ({todayTripCount ?? trips.length})</h3>
+          </div>
+          <button className="text-link-btn" onClick={() => onNavigate('Trips')}>
+            <span>Manage All Trips</span>
+            <ArrowRight size={13} />
+          </button>
+        </div>
+
+        <div className="table-responsive">
+          <table className="custom-data-table">
+            <thead>
+              <tr>
+                <th>Route Name</th>
+                <th>Trip ID</th>
+                <th>Vehicle & Driver</th>
+                <th>Schedule</th>
+                <th>Distance / Duration</th>
+                <th>Trip Status</th>
+                <th>Action</th>
+              </tr>
+            </thead>
+            <tbody>
+              {trips.length === 0 ? (
+                <tr>
+                  <td colSpan="7" style={{ textAlign: 'center', padding: '32px', color: '#64748b' }}>
+                    {tripDetailReady ? 'No trips scheduled for today.' : 'Trip details are not available in this release.'}
+                  </td>
+                </tr>
+              ) : (
+                trips.map((t) => {
+                  const status = t['Trip status'] || 'Started';
+                  return (
+                    <tr key={t.id || t['Trip ID']}>
+                      <td>
+                        <b>{t.Route || '—'}</b>
+                      </td>
+                      <td><code>{t['Trip ID']}</code></td>
+                      <td>
+                        <div>
+                          <b>{t.Vehicle}</b>
+                          <small className="sub-text">{t.Driver}</small>
+                        </div>
+                      </td>
+                      <td>
+                        <span>
+                          {t['Start time']
+                            ? t['End time']
+                              ? `${t['Start time'].slice(11, 16)} - ${t['End time'].slice(11, 16)}`
+                              : t['Start time'].slice(11, 16)
+                            : '—'}
+                        </span>
+                      </td>
+                      <td>
+                        <span>{t['Trip distance'] || '—'} • {t['Trip duration'] || '—'}</span>
+                      </td>
+                      <td>
+                        <span className={`status-badge ${
+                          status === 'Completed' ? 'blue' :
+                          status === 'Delayed' ? 'orange' :
+                          status === 'Cancelled' ? 'red' : 'green'
+                        }`}>
+                          {status}
+                        </span>
+                      </td>
+                      <td>
+                        <button
+                          className="action-link-btn"
+                          onClick={() => onNavigate('Live tracking')} disabled={!liveTrackingReady}
+                        >
+                          Track Live
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <details className="more-transport-figures"><summary>All transport figures</summary>
+      <div className="kpi-grid">
+        {kpis.filter(kpi => !['Students Using Transport','Total Drivers','Active Routes','Pending Payments'].includes(kpi.label)).map((kpi) => {
+          const Icon = kpi.icon;
+          return (
+            <article key={kpi.label} className={`kpi-card ${kpi.tone}`}>
+              <div className="kpi-header">
+                <span className="kpi-title">{kpi.label}</span>
+                <div className="kpi-icon-wrap">
+                  <Icon size={16} />
+                </div>
+              </div>
+              <div className="kpi-value">{metricLabel(kpi.value)}</div>
+              <div className="kpi-detail">{kpi.detail}</div>
+            </article>
+          );
+        })}
+      </div>
+
+      </details>
+      {/* Institute Access Code Card - ONLY visible to Institute Admin */}
+      {userRole === 'Institute Admin' && codeToShow && (
+        <div className="institute-code-banner">
+          <div className="institute-code-content">
+            <div className="institute-code-icon-badge">
+              <KeyRound size={22} />
+            </div>
+            <div className="institute-code-info">
+              <div className="institute-code-header">
+                <span className="institute-code-tag">INSTITUTE ACCESS CODE</span>
+                <span className="institute-code-role-pill admin">Admin Dashboard</span>
+              </div>
+              <div className="institute-code-main">
+                <span className="institute-code-value">{codeToShow}</span>
+                <button
+                  type="button"
+                  className={`copy-code-btn ${copied ? 'copied' : ''}`}
+                  onClick={handleCopyCode}
+                  title="Copy Access Code to Clipboard"
+                >
+                  {copied ? (
+                    <>
+                      <CheckCircle2 size={14} />
+                      <span>Copied!</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy size={14} />
+                      <span>Copy Code</span>
+                    </>
+                  )}
+                </button>
+              </div>
+              <p className="institute-code-desc">
+                Share this unique access code with your <strong>Transport Managers</strong>, <strong>Accounts Staff</strong>, and <strong>Viewers</strong> so they can join and view your institute's fleet operations.
+              </p>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Section 30: Important Dashboard Quick Actions */}
+      <section className="card quick-actions-section">
+        <div className="card-head">
+          <div>
+            <p className="eyebrow">Workspace actions</p>
+            <h3>Quick Actions</h3>
+          </div>
+        </div>
+        <div className="quick-actions-grid">
+          {quickActions.map((qa) => {
+            const Icon = qa.icon;
+            return (
+              <button
+                key={qa.label}
+                className="quick-action-tile"
+                onClick={() => onQuickAction(qa.module, qa.label)}
+              >
+                <div className="tile-icon-wrap">
+                  <Icon size={18} />
+                </div>
+                <span className="tile-label">{qa.label}</span>
+                <span className="tile-arrow">
+                  <ArrowRight size={13} />
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </section>
+    </section>
+  );
+}

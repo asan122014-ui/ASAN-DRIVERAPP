@@ -7,6 +7,8 @@ import {Server as SocketServer} from 'socket.io';
 import {randomUUID} from 'node:crypto';
 import {attachPostgresFeatures} from '../../persistence/postgres/features.js';
 import {openNativePool,verifyNativeProductionDatabase,verifyNativeStagingDatabase} from './nativePool.js';
+import {assertParentFeedReadAcl} from './parentFeedReadAcl.js';
+import {assertSchoolReviewAcl,createSchoolReviewSupervisor} from './schoolReviewStartup.js';
 import {mountStagingManagement} from './management.js';
 import {freshIdentityPresent} from './freshStageRuntime.js';
 import {freshAppStagingConfig,verifyFreshAppStagingDatabase} from './freshAppStaging.js';
@@ -62,15 +64,17 @@ export async function startProductionPostgres(input,deps={}){
 
 async function startConfiguredStaging(config,{openPool=openNativePool,verifyDatabase=verifyNativeStagingDatabase,
  attachFeatures=attachPostgresFeatures,createHttpServer=createServer,preparePayments=prepareLivePaymentStartup,prepareInstituteEnrollmentDocuments}={}){
- let supervisor,pool,server,bundle,io,trackingSockets,documentService,closePromise,ready=false;
+ let supervisor,schoolReviewWorker,pool,server,bundle,io,trackingSockets,documentService,closePromise,ready=false;
  function close(){
   if(closePromise)return closePromise;
   closePromise=(async()=>{ready=false;
   const drained=supervisor?.stop();
+  const drainedSchoolReview=schoolReviewWorker?.stop();
   await trackingSockets?.stop();
   if(io)await new Promise(resolve=>io.close(resolve));
   if(server?.listening)await new Promise(resolve=>{const deadline=setTimeout(()=>server.closeAllConnections(),10000);deadline.unref();server.close(()=>{clearTimeout(deadline);resolve();});server.closeIdleConnections();});
   await drained;
+  await drainedSchoolReview;
   if(bundle?.workers)await bundle.workers.stop();
   try{await documentService?.close();}
   finally{if(pool)await pool.end();}
@@ -79,6 +83,14 @@ async function startConfiguredStaging(config,{openPool=openNativePool,verifyData
  try{
   pool=await openPool(config.database);
   await verifyDatabase(pool,config.database);
+  const schoolReview=config.schoolReview;
+  if(schoolReview?.enabled===true){
+   if(config.purpose!=='production'||config.auth?.staff?.registrationReview!==true)throw fail('SQL_SCHOOL_REVIEW_CONFIGURATION_INVALID');
+   await assertSchoolReviewAcl(pool);
+   if(schoolReview.mailEnabled===true)schoolReviewWorker=createSchoolReviewSupervisor(pool,schoolReview);
+  }else if(config.auth?.staff?.registrationReview===true||schoolReview?.mailEnabled===true)throw fail('SQL_SCHOOL_REVIEW_CONFIGURATION_INVALID');
+  const parentNotificationReads=config.purpose==='production'&&config.parentNotificationReads===true;
+  if(parentNotificationReads)await assertParentFeedReadAcl(pool);
   const payments=config.purpose==='production'&&config.paymentMode==='live'?await preparePayments(pool,config.paymentEnv):null;
   const app=express();app.disable('x-powered-by');app.set('trust proxy',false);
   app.use((req,res,next)=>{
@@ -153,7 +165,7 @@ async function startConfiguredStaging(config,{openPool=openNativePool,verifyData
     documentSessionConfig=value;
    }}};
   }
-  bundle=attachFeatures(app,pool,{auth,workers:config.workers,tracking,finance});
+  bundle=attachFeatures(app,pool,{auth,workers:config.workers,tracking,finance,parentNotificationReads});
   if(!bundle.auth)throw fail('SQL_AUTHENTICATION_CONFIGURATION_REQUIRED');
   if(documentsEnabled){
    if(typeof documentSessionConfig?.verifyInstituteClaims!=='function')throw fail('SQL_INSTITUTE_DOCUMENT_SERVICE_INVALID');
@@ -178,6 +190,7 @@ async function startConfiguredStaging(config,{openPool=openNativePool,verifyData
   }
   await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(config.port,config.host,()=>{server.off('error',reject);resolve();});});
   supervisor?.start();
+  schoolReviewWorker?.start();
   trackingSockets?.start();
   ready=true;
   return Object.freeze({address:server.address(),close,scope:config.purpose,productionReady:false});

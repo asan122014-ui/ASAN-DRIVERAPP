@@ -10,6 +10,7 @@ import {canWritePath} from '../../institute/permissions.js';
 import {formatInstituteMapData} from './instituteMapFormat.js';
 import {instituteBillingMonth} from '../../institute/fixedFees.js';
 import {resolveInstituteRecordLink} from './instituteLinks.js';
+import {createInstituteDashboard} from './instituteDashboard.js';
 
 const fail=(message,status=400)=>Object.assign(new Error(message),{status});
 const modules=new Set(['Live tracking','Trips','Routes','Vehicles','Drivers','Maintenance','Documents','Students','Parents','Attendance','Payments','Fees','Invoices','Receipts','Refunds','Notifications','Complaints','Emergency','Reports','Performance','Settings']);
@@ -19,14 +20,14 @@ const publicRow=row=>row?{...row,assignmentRevision:Number(row.assignmentRevisio
 export function createInstituteRecords(database){
  if(typeof database?.query!=='function'||typeof database?.connect!=='function')throw new TypeError('A PostgreSQL connection pool is required');
  async function transaction(work){const client=await database.connect();try{await client.query('BEGIN');const result=await work(client);await client.query('COMMIT');return result;}catch(error){await client.query('ROLLBACK');if(error.code==='23505')throw fail('A conflicting account or route already exists. Refresh and try again.',409);throw error;}finally{client.release();}}
- async function scope(user,client=database){
+ async function scope(user,client=database,{lock=client!==database}={}){
   // caller identity must already be authenticated. Membership and role come
   // from the database again, never from request body or untrusted role claims.
   if(!user?.id&&!user?._id)throw fail('Institute sign-in required.',401);
-  const staff=(await client.query(`SELECT u."_id",u.role,u."instituteName",u."sessionVersion" FROM asan_app.institute_users u WHERE u."_id"=$1 AND COALESCE((to_jsonb(u)->>'isActive')::boolean,true) AND to_jsonb(u)->>'deletedAt' IS NULL`+(client===database?'':' FOR SHARE OF u'),[String(user.id??user._id)])).rows[0];
+  const staff=(await client.query(`SELECT u."_id",u.role,u."instituteName",u."sessionVersion" FROM asan_app.institute_users u WHERE u."_id"=$1 AND COALESCE((to_jsonb(u)->>'isActive')::boolean,true) AND to_jsonb(u)->>'deletedAt' IS NULL`+(lock?' FOR SHARE OF u':''),[String(user.id??user._id)])).rows[0];
   if(!staff||!staff.instituteName)throw fail('Institute access unavailable.',403);
   if(user.sessionVersion!==undefined&&Number(user.sessionVersion)!==Number(staff.sessionVersion))throw fail('Sign in again.',401);
-  const institute=(await client.query('SELECT * FROM asan_app.institutes WHERE name=$1 AND ($2::text IS NULL OR "_id"=$2)' +(client===database?'':' FOR SHARE'),[staff.instituteName,user.instituteId??null])).rows[0];
+  const institute=(await client.query('SELECT * FROM asan_app.institutes WHERE name=$1 AND ($2::text IS NULL OR "_id"=$2)' +(lock?' FOR SHARE':''),[staff.instituteName,user.instituteId??null])).rows[0];
   if(!institute)throw fail('Institute not found.',403);
   return {staff,institute};
  }
@@ -180,7 +181,7 @@ export function createInstituteRecords(database){
   return formatInstituteMapData(institute,drivers,children,routes);
  }
  async function revokeSessions(user){await scope(user);await database.query('UPDATE asan_app.institute_users SET "sessionVersion"=coalesce("sessionVersion",0)+1 WHERE "_id"=$1',[String(user.id??user._id)]);}
- return Object.freeze({list,save,scope,adminInstitutes,adminMembers,sessionUser,invoices,snapshot,writeSnapshot,adminDriverDocuments,mapData,revokeSessions,...createInstituteEnrollment(database,{scope,transaction}),deleteRecord:createInstituteDeletion({scope,transaction}).deleteRecord});
+ return Object.freeze({list,save,scope,dashboard:createInstituteDashboard(database,scope),adminInstitutes,adminMembers,sessionUser,invoices,snapshot,writeSnapshot,adminDriverDocuments,mapData,revokeSessions,...createInstituteEnrollment(database,{scope,transaction}),deleteRecord:createInstituteDeletion({scope,transaction}).deleteRecord});
 }
 
 export function attachInstituteRecords(app,database){const repository=createInstituteRecords(database);app.locals.instituteRecords=repository;return repository;}

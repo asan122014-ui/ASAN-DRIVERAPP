@@ -4,7 +4,7 @@ const pathSets=Object.freeze({
  '/api/parent-auth': new Set(['/send-login-otp','/verify-login-otp','/send-register-otp','/verify-register-otp','/session/refresh']),
  '/api/driver-auth': new Set(['/send-login-otp','/verify-login-otp','/send-register-otp','/verify-register-otp','/session/refresh']),
  '/api/admin-auth': new Set(['/login']),
- '/api/institute': new Set(['/auth/sign-in','/auth/forgot-password','/auth/reset-password','/auth/signup','/auth/send-signup-otp','/auth/invitations/inspect'])
+ '/api/institute': new Set(['/auth/sign-in','/auth/forgot-password','/auth/reset-password','/auth/signup','/auth/send-signup-otp','/auth/invitations/inspect','/auth/school-requests/send-otp','/auth/school-requests'])
 });
 const windowMs=15*60*1000;
 

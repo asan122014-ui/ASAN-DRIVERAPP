@@ -1,0 +1,9 @@
+# Checkpoint 4: Parent feed release review
+
+- Baseline: ASAN-DRIVERAPP main 4c82c8819c1eb6832a4ba9d293dd2c35a04dbe99, also verified in Render. Render is using node server.js with MongoDB. Preparing this candidate does not affect that runtime.
+- PostgreSQL candidate: reuse the existing owner-scoped trip history; mount the AWS-tested Parent notification list and unread count under the exact Parent GET route. Notification mutations and push delivery are not included in this change.
+- Security: no fallback to MongoDB for PostgreSQL routes. Verify the exact production database, runtime role, TLS, and pinned 12/13-entry migration ledger. Before listening, require the necessary column grants for both feeds. The SQL file is an owner-only rollback rehearsal and grants only the listed notification columns within that transaction.
+- Keep live payments and recovery disabled; this candidate rejects enabled payment settings. Keep Institute invitations, staff invitations, and enrollment uploads disabled.
+- Local checks: clean lockfile install, npm run check:postgres-render, and node --test tests/cp4ParentFeedsRelease.test.mjs. The CP3 AWS test verified the feed reads and rollback; it did not verify permissions under the production role.
+- Pre-cutover hold: verify backup/restore evidence, the approved Admin accounts and absence of imported test data, the private Render-to-RDS relay and production role permissions, and all four app sign-ins/read paths. Confirm which notification actions and other unported routes are held. Recheck current Render build and secret configuration without printing values.
+- Cutover requires separate explicit approval. Confirm recovery actions ahead of time. Do not switch automatically back to MongoDB. End Trip is intentionally deferred to an approved, controlled production ride; do not count it as passed.

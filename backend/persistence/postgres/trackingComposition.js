@@ -14,6 +14,9 @@ function holdLegacyInstituteTelemetry(req,res,next){
  let path;
  try{path=decodeURIComponent(req.path).replace(/\/+$/,'').toLowerCase();}
  catch{return res.status(400).json({success:false,message:'Invalid request path.'});}
+ // Let only the scoped management summary reach the authenticated route.
+ // Live telemetry and legacy dashboard descendants remain blocked.
+ if(path==='/dashboard'&&['GET','HEAD'].includes(req.method))return next();
  if(/^\/(dashboard|live-map|map-points|live-tracking)(?:\/|$)/.test(path)||
     /^\/records\/(?:trips|live tracking|attendance)(?:\/|$)/.test(path)||
     /^\/duty(?:\/|$)/.test(path))return held(req,res);

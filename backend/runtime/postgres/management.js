@@ -28,6 +28,7 @@ export function mountStagingManagement(app,bundle,{instituteDocuments={}}={}){
  panel.use((req,res,next)=>{if(!['GET','HEAD'].includes(req.method)&&!canWritePath(req.user.role,req.path))return res.status(403).json({message:'Your role cannot perform this action.'});return next();});
  mountSqlInstituteDocuments(panel,instituteDocuments);
  const records=bundle.instituteRecords;
+ panel.get('/dashboard',(_req,res,next)=>{res.set('Cache-Control','private, no-store');next();},respond(req=>records.dashboard(req.user)));
  const moduleWrite=(req,res,next)=>canWriteModule(req.user.role,req.params.module)?next():res.status(403).json({message:'Your role cannot modify this module.'});
  panel.get('/records/:module',respond(async req=>{
   if(['Live tracking','Attendance'].includes(req.params.module))throw Object.assign(new Error('Current-run tracking evidence is required.'),{status:503});

@@ -1,6 +1,7 @@
 import {openNativePool,verifyNativeProductionDatabase} from './nativePool.js';
 import {openRenderProductionRelay} from './renderProductionRelay.mjs';
 import {productionCaptureAcl} from './productionCaptureAcl.js';
+import {assertParentFeedReadAcl} from './parentFeedReadAcl.js';
 const db='asanrides_prod';
 const role='asanrides_prod_app';
 const fail=code=>Object.assign(new Error(code),{code});
@@ -38,9 +39,13 @@ async function verify(){
     pg_has_role(current_user,(SELECT datdba FROM pg_database WHERE datname=current_database()),'MEMBER') AS owns_db`);
    if(!r||r.owns_db!==false)throw fail('SQL_PRODUCTION_OWNER_ROLE_NOT_PERMITTED');
    const finance=await productionCaptureAcl(c);
+   const parentFeedReads=await assertParentFeedReadAcl(c).catch(error=>{
+    if(error?.code==='SQL_PARENT_FEED_READ_GRANTS_REQUIRED')return false;
+    throw error;
+   });
    await c.query('ROLLBACK');
-   console.log(JSON.stringify({database:db,roleVerified:true,tlsVerified:true,ledgerVerified:true,liveInboxGrants:r.live_inbox_grants,adminRead:r.admin_read,authGrantsPresent:r.auth_write,trackingGrantsPresent:r.tracking_write,captureGrantsPresent:finance.ready,captureGrantsMissing:finance.missing,apiStarted:false,productionReady:false}));
-   if(!r.live_inbox_grants||!r.admin_read||!r.auth_write||!r.tracking_write||!finance.ready)process.exitCode=2;
+   console.log(JSON.stringify({database:db,roleVerified:true,tlsVerified:true,ledgerVerified:true,liveInboxGrants:r.live_inbox_grants,adminRead:r.admin_read,authGrantsPresent:r.auth_write,trackingGrantsPresent:r.tracking_write,parentFeedReadGrantsPresent:parentFeedReads,captureGrantsPresent:finance.ready,captureGrantsMissing:finance.missing,apiStarted:false,productionReady:false}));
+   if(!r.live_inbox_grants||!r.admin_read||!r.auth_write||!r.tracking_write||!parentFeedReads||!finance.ready)process.exitCode=2;
   }finally{await c.query('ROLLBACK').catch(()=>{});c.release();}
  }finally{try{await pool?.end();}finally{await relay?.close();}}
 }

@@ -24,3 +24,4 @@ jobs:
       - run: npm ci --omit=dev --no-audit --no-fund
       - run: npm ci --prefix runtime/postgres --omit=dev --no-audit --no-fund
       - run: npm run check:postgres-render
+      - run: node --test tests/cp4ParentFeedsRelease.test.mjs

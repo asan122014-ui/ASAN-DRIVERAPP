@@ -1,0 +1,56 @@
+import React, { useEffect, useState } from 'react';
+import adminApi from './adminApi';
+
+// Mount only for a signed-in Super Admin. The backend enforces this independently.
+export default function SchoolRequests({admin}) {
+  const [items,setItems]=useState([]),[filter,setFilter]=useState('pending');
+  const [selected,select]=useState(null),[busy,setBusy]=useState(false);
+  const [note,setNote]=useState(''),[verified,setVerified]=useState(false),[revision,refresh]=useState(0);
+  const [message,setMessage]=useState(''),[error,setError]=useState('');
+  useEffect(()=>{
+    if(admin?.role!=='superadmin')return;
+    const abort=new AbortController();
+    setItems([]);setError('');
+    adminApi.get('/admin-auth/school-requests',{params:{status:filter},signal:abort.signal})
+      .then(r=>{if(!abort.signal.aborted)setItems(r.data.data??[]);})
+      .catch(()=>{if(!abort.signal.aborted)setError('School requests could not be loaded.');});
+    return ()=>abort.abort();
+  },[admin?.role,filter,revision]);
+  if(admin?.role!=='superadmin')return null;
+  async function decide(e){
+    e.preventDefault();
+    if(!selected||busy||!note.trim()||(selected.decision==='approved'&&!verified))return;
+    setBusy(true);setError('');setMessage('');
+    try{
+      await adminApi.post('/admin-auth/school-requests/'+encodeURIComponent(selected.id)+'/decision',{decision:selected.decision,note:note.trim(),contactVerified:verified});
+      setMessage(selected.decision==='approved'?'Approved. The school can finish signup using its verified email.':'Rejected. School signup remains locked.');
+      setItems(rows=>rows.filter(row=>row.id!==selected.id));select(null);refresh(v=>v+1);
+    }catch(e){setError(e.response?.data?.message||'Decision could not be saved.');}
+    finally{setBusy(false);}
+  }
+  function open(item,decision){setMessage('');setError('');setNote('');setVerified(false);select({id:item.id,name:item.schoolName,decision});}
+  return <section aria-label="School requests">
+    <h2>School requests</h2>
+    <label htmlFor="school-review-status">Status</label>
+    <select id="school-review-status" value={filter} onChange={e=>{setFilter(e.target.value);select(null);}} disabled={busy}>
+      <option value="pending">Pending</option><option value="approved">Approved</option><option value="rejected">Rejected</option>
+    </select>
+    {error&&<p role="alert">{error}</p>}{message&&<p role="status">{message}</p>}
+    {!items.length&&!error&&<p>No {filter} requests to show.</p>}
+    {items.map(item=><article key={item.id}>
+      <h3>{item.schoolName}</h3><p>{item.schoolReference} · {item.campus?.address}</p>
+      <p>{item.contactName} · {item.email}</p>
+      {item.notificationStatus==='uncertain'&&<p>Internal email delivery was not confirmed. The request is still here for review.</p>}
+      {filter==='pending'&&<><button type="button" disabled={busy} onClick={()=>open(item,'approved')}>Approve</button>
+        <button type="button" disabled={busy} onClick={()=>open(item,'rejected')}>Reject</button></>}
+    </article>)}
+    {selected&&<form onSubmit={decide}>
+      <h3>{selected.decision==='approved'?'Approve':'Reject'} {selected.name}?</h3>
+      {selected.decision==='approved'&&<label><input type="checkbox" checked={verified} onChange={e=>setVerified(e.target.checked)} required /> I spoke with the school and confirmed who is authorized to register.</label>}
+      <label htmlFor="school-review-note">Internal decision note</label>
+      <textarea id="school-review-note" value={note} onChange={e=>setNote(e.target.value)} required maxLength={500}/>
+      <button disabled={busy||!note.trim()||(selected.decision==='approved'&&!verified)}>Confirm {selected.decision==='approved'?'approval':'rejection'}</button>
+      <button disabled={busy} type="button" onClick={()=>select(null)}>Cancel</button>
+    </form>}
+  </section>;
+}

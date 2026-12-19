@@ -1,0 +1,870 @@
+import React, { useState, useEffect, useRef } from 'react';
+import {
+  Bus,
+  Mail,
+  Lock,
+  User,
+  ShieldCheck,
+  Eye,
+  EyeOff,
+  ArrowRight,
+  CheckCircle2,
+  AlertCircle,
+  Sparkles,
+  School,
+  KeyRound,
+  Building,
+  MapPin,
+  Route
+} from 'lucide-react';
+import CollegeMapPicker from './CollegeMapPicker';
+import InstituteLanding from './InstituteLanding';
+
+import { API_BASE } from '../api';
+
+const ROLES = [
+  {
+    id: 'Institute Admin',
+    name: 'Institute Admin',
+    desc: 'Registers the institute directly and receives an Institute Access Code to share with staff'
+  },
+  {
+    id: 'Transport Manager',
+    name: 'Transport Manager',
+    desc: 'Joins with an Institute Access Code to manage fleet, routes, and live GPS'
+  },
+  {
+    id: 'Accounts/Admin Staff',
+    name: 'Accounts / Admin Staff',
+    desc: 'Joins with an Institute Access Code to manage fees, payments, and receipts'
+  },
+  {
+    id: 'Viewer',
+    name: 'Viewer',
+    desc: 'Selects a registered institute and enters its access code to view dashboards'
+  }
+];
+
+export default function AuthScreen({ onAuthSuccess }) {
+  const resetToken = new URLSearchParams(window.location.search).get('reset') || '';
+  const [isSignUp, setIsSignUp] = useState(false);
+  const [recoveryMode, setRecoveryMode] = useState(resetToken ? 'reset' : '');
+  const [showAuth, setShowAuth] = useState(Boolean(resetToken));
+  const [showPassword, setShowPassword] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+  const [success, setSuccess] = useState('');
+  const [registeredInstitutes, setRegisteredInstitutes] = useState([]);
+  const [verifiedInstitute, setVerifiedInstitute] = useState(null);
+  const [verifyingCode, setVerifyingCode] = useState(false);
+  const [codeError, setCodeError] = useState('');
+  const [schoolSignupMode, setSchoolSignupMode] = useState('checking');
+  const [schoolReference, setSchoolReference] = useState('');
+  const [schoolChallenge, setSchoolChallenge] = useState('');
+  const [schoolOtp, setSchoolOtp] = useState('');
+  const [completeApprovedSignup,setCompleteApprovedSignup]=useState(false);
+  const signupBusy = useRef(false);
+  const selfService = isSignUp && ['self','review'].includes(schoolSignupMode);
+  const requestingReview = selfService && schoolSignupMode==='review' && !completeApprovedSignup;
+  const resetSchoolOtp = () => { setSchoolChallenge(''); setSchoolOtp(''); };
+  useEffect(() => {
+    if (!isSignUp) return;
+    const abort = new AbortController();
+    setSchoolSignupMode('checking');
+    fetch(`${API_BASE}/auth/status`, { signal: abort.signal, cache: 'no-store' })
+      .then(async res => {
+        if (!res.ok) throw new Error('Signup status is unavailable.');
+        const flags = await res.json();
+        if (flags.configured !== true) return 'held';
+        if (flags.schoolReviewAvailable === true) return 'review';
+        if (flags.selfRegistrationAvailable === true) return 'self';
+        if (Object.hasOwn(flags, 'registrationAvailable') || Object.hasOwn(flags, 'invitationRequired')) return 'held';
+        return 'legacy'; // Current live backend retains its existing signup behavior.
+      })
+      .then(mode => { if (!abort.signal.aborted) setSchoolSignupMode(mode); })
+      .catch(() => { if (!abort.signal.aborted) setSchoolSignupMode('held'); });
+    return () => abort.abort();
+  }, [isSignUp]);
+
+  // Form State
+  const [formData, setFormData] = useState({
+    name: '',
+    email: '',
+    password: '',
+    confirmPassword: '',
+    newPassword: '',
+    confirmNewPassword: '',
+    role: 'Institute Admin',
+    instituteName: '',
+    instituteCode: '',
+    instituteLocation: null
+  });
+
+  // Fetch list of registered institutes for Viewers
+  useEffect(() => {
+    fetch(`${API_BASE}/institutes`)
+      .then((res) => (res.ok ? res.json() : { institutes: [] }))
+      .then((data) => {
+        if (Array.isArray(data.institutes)) {
+          setRegisteredInstitutes(data.institutes);
+        }
+      })
+      .catch((err) => console.error('Error fetching registered institutes:', err));
+  }, []);
+
+  // Automatically verify code and link staff to the college without typing name
+  useEffect(() => {
+    const code = formData.instituteCode?.trim();
+    if (!code || code.length < 5) {
+      setVerifiedInstitute(null);
+      setCodeError('');
+      return;
+    }
+
+    if (formData.role !== 'Transport Manager' && formData.role !== 'Accounts/Admin Staff') {
+      return;
+    }
+
+    const timer = setTimeout(() => {
+      setVerifyingCode(true);
+      fetch(`${API_BASE}/institutes/verify/${encodeURIComponent(code)}`)
+        .then((res) => res.json())
+        .then((data) => {
+          setVerifyingCode(false);
+          if (data.valid) {
+            setVerifiedInstitute({ name: data.name, location: data.location });
+            setCodeError('');
+            // Automatically set instituteName so user never has to type it!
+            setFormData((prev) => ({
+              ...prev,
+              instituteName: data.name,
+              instituteLocation: data.location || null
+            }));
+          } else {
+            setVerifiedInstitute(null);
+            if (code.length >= 6) {
+              setCodeError(data.message || 'Invalid access code. Please check with your Institute Admin.');
+            }
+          }
+        })
+        .catch(() => {
+          setVerifyingCode(false);
+        });
+    }, 350);
+
+    return () => clearTimeout(timer);
+  }, [formData.instituteCode, formData.role]);
+
+  const handleChange = (e) => {
+    if (schoolChallenge && ['email','role','name','password','confirmPassword'].includes(e.target.name)) resetSchoolOtp();
+    setFormData((prev) => ({
+      ...prev,
+      [e.target.name]: e.target.value
+    }));
+    setError('');
+  };
+
+  const handleToggleMode = (signUp) => {
+    if (signupBusy.current) return;
+    resetSchoolOtp();
+    setCompleteApprovedSignup(false);
+    setIsSignUp(signUp);
+    setRecoveryMode('');
+    setError('');
+    setSuccess('');
+    // Refresh institutes list when switching to signup
+    if (signUp) {
+      fetch(`${API_BASE}/institutes`)
+        .then((res) => (res.ok ? res.json() : { institutes: [] }))
+        .then((data) => {
+          if (Array.isArray(data.institutes)) {
+            setRegisteredInstitutes(data.institutes);
+          }
+        })
+        .catch(() => {});
+    }
+  };
+
+  const handleRecoverySubmit = async (e) => {
+    e.preventDefault();
+    setError('');
+    setSuccess('');
+
+    if (recoveryMode === 'forgot' && !formData.email.trim()) {
+      setError('Please enter your institute email address.');
+      return;
+    }
+    if (recoveryMode === 'reset') {
+      if (formData.newPassword.length < 8) {
+        setError('New password must be at least 8 characters long.');
+        return;
+      }
+      if (formData.newPassword !== formData.confirmNewPassword) {
+        setError('New passwords do not match.');
+        return;
+      }
+    }
+
+    setLoading(true);
+    try {
+      const endpoint = recoveryMode === 'forgot' ? 'forgot-password' : 'reset-password';
+      const payload = recoveryMode === 'forgot'
+        ? { email: formData.email.trim() }
+        : { token: resetToken, password: formData.newPassword };
+      const res = await fetch(`${API_BASE}/auth/${endpoint}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      const contentType = res.headers.get('content-type') || '';
+      const data = contentType.includes('application/json')
+        ? await res.json()
+        : { message: 'The server returned an unexpected response.' };
+      if (!res.ok) throw new Error(data.message || 'Unable to update your password.');
+
+      setSuccess(data.message);
+      if (recoveryMode === 'reset') {
+        window.history.replaceState({}, '', window.location.pathname);
+        setFormData((prev) => ({ ...prev, password: '', newPassword: '', confirmNewPassword: '' }));
+        setTimeout(() => {
+          setRecoveryMode('');
+          setSuccess('Password changed successfully. Please sign in with your new password.');
+        }, 900);
+      }
+    } catch (err) {
+      setError(err.message || 'Unable to update your password. Please try again.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleSubmit = async (e) => {
+    e.preventDefault();
+    if (signupBusy.current) return;
+    setError('');
+    setSuccess('');
+
+    if (isSignUp) {
+      if (schoolSignupMode === 'checking' || schoolSignupMode === 'held') {
+        setError('School registration is temporarily unavailable. Try again or sign in to an existing account.');
+        return;
+      }
+      if (selfService && (formData.role !== 'Institute Admin' || !/^[a-zA-Z0-9][a-zA-Z0-9:-]{2,127}$/.test(schoolReference.trim()))) {
+        setError('Choose Institute Admin and enter your verified school registration reference.');
+        return;
+      }
+      if (selfService && schoolChallenge && !/^[0-9]{6}$/.test(schoolOtp)) {
+        setError('Enter the six-digit code sent to your official school email.');
+        return;
+      }
+      if (!formData.name.trim()) {
+        setError('Please enter your full name.');
+        return;
+      }
+
+      if (formData.role === 'Institute Admin') {
+        if (!formData.instituteName.trim() || !formData.instituteLocation || !Number.isFinite(formData.instituteLocation.lat) || !Number.isFinite(formData.instituteLocation.lng) || !formData.instituteLocation.address?.trim()) {
+          setError('Select and confirm your institute location on the map.');
+          return;
+        }
+      } else if (formData.role === 'Transport Manager' || formData.role === 'Accounts/Admin Staff') {
+        if (!formData.instituteCode.trim()) {
+          setError('Please enter the Institute Access Code provided by your Institute Admin.');
+          return;
+        }
+      } else if (formData.role === 'Viewer') {
+        if (!formData.instituteName.trim()) {
+          setError('Please select an existing registered institute.');
+          return;
+        }
+        if (!formData.instituteCode.trim()) {
+          setError('Please enter the Institute Access Code to view this institute.');
+          return;
+        }
+      }
+
+      if (!formData.email.trim()) {
+        setError('Please enter a valid email address.');
+        return;
+      }
+      if (!requestingReview) {
+      const minLength = selfService ? 8 : 6;
+      if (formData.password.length < minLength || (selfService && new TextEncoder().encode(formData.password).length > 72)) {
+        setError(selfService ? 'Choose a password of at least 8 characters and at most 72 UTF-8 bytes.' : 'Password must be at least 6 characters long.');
+        return;
+      }
+      if (formData.password !== formData.confirmPassword) {
+        setError('Passwords do not match.');
+        return;
+      }
+      }
+    } else {
+      if (!formData.email.trim() || !formData.password) {
+        setError('Please enter your email and password.');
+        return;
+      }
+    }
+
+    signupBusy.current = true;
+    setLoading(true);
+
+    try {
+      const sendingSchoolCode = selfService && !schoolChallenge;
+      const endpoint = requestingReview ? API_BASE+(sendingSchoolCode?'/auth/school-requests/send-otp':'/auth/school-requests') : sendingSchoolCode ? `${API_BASE}/auth/send-signup-otp` : isSignUp ? `${API_BASE}/auth/signup` : `${API_BASE}/auth/sign-in`;
+      const payload = isSignUp
+        ? {
+            name: formData.name.trim(),
+            email: formData.email.trim(),
+            password: formData.password,
+            role: formData.role,
+            instituteName: formData.instituteName.trim(),
+            instituteCode: formData.instituteCode.trim().toUpperCase(),
+            instituteLocation: formData.instituteLocation
+          }
+        : {
+            email: formData.email.trim(),
+            password: formData.password
+          };
+
+      const schoolIdentity = { schoolReference: schoolReference.trim().toLowerCase(), email: formData.email.trim(), role: 'Institute Admin', instituteLocation: formData.instituteLocation };
+      const requestForm = {...schoolIdentity,schoolName:formData.instituteName.trim(),contactName:formData.name.trim()};
+      const requestBody = requestingReview ? (sendingSchoolCode ? requestForm : {...requestForm, challengeId:schoolChallenge,otp:schoolOtp}) : sendingSchoolCode ? schoolIdentity : selfService ? { ...schoolIdentity, name: formData.name.trim(), password: formData.password, challengeId: schoolChallenge, otp: schoolOtp } : payload;
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(requestBody)
+      });
+
+      const contentType = res.headers.get('content-type') || '';
+      const data = contentType.includes('application/json')
+        ? await res.json()
+        : { message: (await res.text()) || 'The server returned an unexpected response.' };
+
+      if (!res.ok) {
+        throw new Error(data.message || 'Authentication failed. Please check your credentials.');
+      }
+
+      if (sendingSchoolCode) {
+        if (data.success !== true || typeof data.challengeId !== 'string' || !/^[0-9a-f]{48}$/.test(data.challengeId)) {
+          throw new Error('Could not start email verification.');
+        }
+        setSchoolChallenge(data.challengeId);
+        setSchoolOtp('');
+        setSuccess('Check your official school email for the verification code.');
+        return;
+      }
+      if (requestingReview) {
+        if (data.status!=='pending'||!data.requestId) throw new Error('Could not confirm the school request.');
+        resetSchoolOtp();setSuccess('Request submitted. ASAN will contact your school to verify it.');return;
+      }
+      if (typeof data.token !== 'string' || !data.token || !data.user) throw new Error('The server did not return an account session.');
+      if (selfService) resetSchoolOtp();
+      setSuccess(isSignUp ? 'Account created successfully! Logging you in...' : 'Sign in successful!');
+
+      setTimeout(() => {
+        onAuthSuccess(data);
+      }, 500);
+    } catch (err) {
+      setError(err.message || 'Unable to connect to server. Please try again.');
+    } finally {
+      signupBusy.current = false;
+      setLoading(false);
+    }
+  };
+
+  if (!showAuth) {
+    return <InstituteLanding onLogin={() => { handleToggleMode(false); setShowAuth(true); window.scrollTo(0, 0); }} />;
+  }
+
+  return (
+    <div className="auth-container">
+      {/* Background Graphic Accents */}
+      <div className="auth-glow auth-glow-1"></div>
+      <div className="auth-glow auth-glow-2"></div>
+
+      {showAuth && <div className="auth-card" id="auth-access">
+        {!recoveryMode && (
+          <button type="button" className="auth-back-overview" onClick={() => setShowAuth(false)}>
+            ← Back to overview
+          </button>
+        )}
+        {/* Brand Header */}
+        <div className="auth-header">
+          <div className="auth-brand-badge">
+            <img
+              src="/asan-rides-logo.png"
+              alt="Asanrides - Every Ride, With Care."
+              className="auth-brand-image"
+            />
+          </div>
+          <p className="auth-tagline">
+            Next-generation enterprise transportation operating system for schools & universities.
+          </p>
+        </div>
+
+        {/* Tab Switcher */}
+        {!recoveryMode && <div className="auth-tabs">
+          <button
+            type="button"
+            className={`auth-tab-btn ${!isSignUp ? 'active' : ''}`}
+            onClick={() => handleToggleMode(false)}
+          >
+            Sign In
+          </button>
+          <button
+            type="button"
+            className={`auth-tab-btn ${isSignUp ? 'active' : ''}`}
+            onClick={() => handleToggleMode(true)}
+          >
+            Create Account
+          </button>
+        </div>}
+
+        {recoveryMode && (
+          <div className="auth-recovery-heading">
+            <div className="auth-recovery-icon"><KeyRound size={20} /></div>
+            <div>
+              <h3>{recoveryMode === 'forgot' ? 'Forgot your password?' : 'Choose a new password'}</h3>
+              <p>{recoveryMode === 'forgot'
+                ? 'Enter your account email and we will send a secure reset link.'
+                : 'Create a strong password for your ASAN Institute account.'}</p>
+            </div>
+          </div>
+        )}
+
+        {/* Alerts */}
+        {error && (
+          <div className="auth-alert error">
+            <AlertCircle size={16} />
+            <span>{error}</span>
+          </div>
+        )}
+        {success && (
+          <div className="auth-alert success">
+            <CheckCircle2 size={16} />
+            <span>{success}</span>
+          </div>
+        )}
+
+        {/* Auth Form */}
+        {recoveryMode ? (
+          <form onSubmit={handleRecoverySubmit} className="auth-form">
+            {recoveryMode === 'forgot' ? (
+              <div className="auth-field-group">
+                <label htmlFor="recoveryEmail">Institute Email Address</label>
+                <div className="auth-input-wrapper">
+                  <Mail size={16} className="auth-input-icon" />
+                  <input
+                    id="recoveryEmail"
+                    type="email"
+                    name="email"
+                    placeholder="name@school.edu.in"
+                    value={formData.email}
+                    onChange={handleChange}
+                    required
+                    autoComplete="email"
+                  />
+                </div>
+              </div>
+            ) : (
+              <>
+                <div className="auth-field-group">
+                  <div className="auth-label-row">
+                    <label htmlFor="newPassword">New Password</label>
+                    <span className="auth-hint">Min. 8 characters</span>
+                  </div>
+                  <div className="auth-input-wrapper">
+                    <Lock size={16} className="auth-input-icon" />
+                    <input
+                      id="newPassword"
+                      type={showPassword ? 'text' : 'password'}
+                      name="newPassword"
+                      placeholder="••••••••"
+                      value={formData.newPassword}
+                      onChange={handleChange}
+                      required
+                      autoComplete="new-password"
+                    />
+                    <button
+                      type="button"
+                      className="auth-password-toggle"
+                      onClick={() => setShowPassword(!showPassword)}
+                      aria-label={showPassword ? 'Hide password' : 'Show password'}
+                    >
+                      {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
+                    </button>
+                  </div>
+                </div>
+                <div className="auth-field-group">
+                  <label htmlFor="confirmNewPassword">Confirm New Password</label>
+                  <div className="auth-input-wrapper">
+                    <Lock size={16} className="auth-input-icon" />
+                    <input
+                      id="confirmNewPassword"
+                      type={showPassword ? 'text' : 'password'}
+                      name="confirmNewPassword"
+                      placeholder="••••••••"
+                      value={formData.confirmNewPassword}
+                      onChange={handleChange}
+                      required
+                      autoComplete="new-password"
+                    />
+                  </div>
+                </div>
+              </>
+            )}
+
+            <button type="submit" className="auth-submit-btn" disabled={loading}>
+              {loading ? <span className="auth-spinner"></span> : (
+                <>
+                  <span>{recoveryMode === 'forgot' ? 'Send Reset Link' : 'Change Password'}</span>
+                  <ArrowRight size={16} />
+                </>
+              )}
+            </button>
+            <button type="button" className="auth-back-btn" onClick={() => {
+              window.history.replaceState({}, '', window.location.pathname);
+              setRecoveryMode('');
+              setError('');
+              setSuccess('');
+            }}>
+              Back to Sign In
+            </button>
+          </form>
+        ) : (
+        <form onSubmit={handleSubmit} className="auth-form">
+          {selfService&&schoolSignupMode==='review'&&<div className="auth-info-note">
+            <button type="button" disabled={loading} onClick={()=>{resetSchoolOtp();setError('');setSuccess('');setCompleteApprovedSignup(v=>!v);}}>
+              {completeApprovedSignup?'Submit a new school request':'Already approved? Finish signup'}
+            </button>
+          </div>}
+          {isSignUp && (
+            <>
+              <div className="auth-field-group">
+                <label htmlFor="name">Full Name</label>
+                <div className="auth-input-wrapper">
+                  <User size={16} className="auth-input-icon" />
+                  <input
+                    id="name"
+                    type="text"
+                    name="name"
+                    placeholder="e.g. Dr. Sunita Sharma"
+                    value={formData.name}
+                    onChange={handleChange}
+                    required={isSignUp}
+                    autoComplete="name"
+                  />
+                </div>
+              </div>
+
+              {/* Role Selection determines which fields appear below */}
+              <div className="auth-field-group">
+                <div className="auth-label-row">
+                  <label htmlFor="role">Select Your Role</label>
+                  <span className="auth-hint">RBAC Role</span>
+                </div>
+                <div className="auth-role-select-box">
+                  <select
+                    id="role"
+                    name="role"
+                    value={formData.role}
+                    onChange={handleChange}
+                    className="auth-select"
+                  >
+                    {(selfService ? ROLES.filter(r => r.id === 'Institute Admin') : ROLES).map((r) => (
+                      <option key={r.id} value={r.id}>
+                        {r.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <p className="auth-role-desc">
+                  {ROLES.find((r) => r.id === formData.role)?.desc}
+                </p>
+              </div>
+
+              {/* Institute Admin: Selects College / School Location on Map */}
+              {formData.role === 'Institute Admin' && (
+                <div className="auth-field-group">
+                  <div className="auth-label-row">
+                    <label>Select Your College / School on Map</label>
+                    <span className="auth-hint">Pin accurate location</span>
+                  </div>
+                  <CollegeMapPicker
+                    initialName={formData.instituteName}
+                    initialLocation={formData.instituteLocation}
+                    onSelectLocation={(loc) => {
+                      if (schoolChallenge) resetSchoolOtp();
+                      setFormData((prev) => ({
+                        ...prev,
+                        instituteName: loc?.name || prev.instituteName,
+                        instituteLocation: loc ? {
+                          lat: loc.lat,
+                          lng: loc.lng,
+                          address: loc.address
+                        } : null
+                      }));
+                    }}
+                  />
+                  <div className="auth-info-note">
+                    <KeyRound size={14} />
+                    <span>As Institute Admin, your unique Institute Access Code will be generated automatically and displayed in your dashboard.</span>
+                  </div>
+                </div>
+              )}
+
+              {/* Transport Manager & Accounts: Must enter the Institute Access Code */}
+              {(formData.role === 'Transport Manager' || formData.role === 'Accounts/Admin Staff') && (
+                <div className="auth-field-group">
+                  <div className="auth-label-row">
+                    <label htmlFor="instituteCode">Institute Access Code</label>
+                    <span className="auth-hint">Get code from Institute Admin</span>
+                  </div>
+                  <div className="auth-input-wrapper">
+                    <KeyRound size={16} className="auth-input-icon" />
+                    <input
+                      id="instituteCode"
+                      type="text"
+                      name="instituteCode"
+                      placeholder="e.g. ASAN-849201"
+                      value={formData.instituteCode}
+                      onChange={handleChange}
+                      style={{ textTransform: 'uppercase', letterSpacing: '1px' }}
+                      required={isSignUp}
+                      autoComplete="off"
+                    />
+                    {verifyingCode && (
+                      <span className="auth-inline-spinner" title="Verifying code..." />
+                    )}
+                  </div>
+
+                  {/* Automatically verified college preview card */}
+                  {verifiedInstitute && (
+                    <div className="verified-institute-box">
+                      <div className="verified-box-top">
+                        <CheckCircle2 size={16} className="text-emerald-500" />
+                        <span className="verified-box-title">Automatically Linked College:</span>
+                      </div>
+                      <div className="verified-box-name">
+                        <School size={16} className="text-yellow-600 flex-shrink-0" />
+                        <strong>{verifiedInstitute.name}</strong>
+                      </div>
+                      {verifiedInstitute.location?.address && (
+                        <div className="verified-box-address">
+                          <MapPin size={12} className="text-gray-400 flex-shrink-0" />
+                          <span>{verifiedInstitute.location.address}</span>
+                        </div>
+                      )}
+                      <div className="verified-box-badge">
+                        <span>✓ Automatically joining this college. You don't need to type the college name.</span>
+                      </div>
+                    </div>
+                  )}
+
+                  {codeError && (
+                    <div className="auth-field-warning">
+                      <AlertCircle size={13} />
+                      <span>{codeError}</span>
+                    </div>
+                  )}
+
+                  <div className="auth-info-note">
+                    <KeyRound size={14} />
+                    <span>Enter your Institute Access Code. You will automatically join this college without typing or choosing its name.</span>
+                  </div>
+                </div>
+              )}
+
+              {/* Viewer: Selects from already registered institutes and enters the access code */}
+              {formData.role === 'Viewer' && (
+                <>
+                  <div className="auth-field-group">
+                    <div className="auth-label-row">
+                      <label htmlFor="viewerInstitute">Select Registered Institute</label>
+                      <span className="auth-hint">Choose registered institute</span>
+                    </div>
+                    <div className="auth-input-wrapper">
+                      <Building size={16} className="auth-input-icon" />
+                      <select
+                        id="viewerInstitute"
+                        name="instituteName"
+                        value={formData.instituteName}
+                        onChange={handleChange}
+                        className="auth-select"
+                        required={isSignUp}
+                      >
+                        <option value="">-- Select an already registered institute --</option>
+                        {registeredInstitutes.map((name) => (
+                          <option key={name} value={name}>
+                            {name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    {registeredInstitutes.length === 0 && (
+                      <p className="auth-field-warning">
+                        No registered institutes found. An Institute Admin must sign up and register the institute first.
+                      </p>
+                    )}
+                  </div>
+
+                  <div className="auth-field-group">
+                    <div className="auth-label-row">
+                      <label htmlFor="viewerInstituteCode">Institute Access Code</label>
+                      <span className="auth-hint">Enter code to view</span>
+                    </div>
+                    <div className="auth-input-wrapper">
+                      <KeyRound size={16} className="auth-input-icon" />
+                      <input
+                        id="viewerInstituteCode"
+                        type="text"
+                        name="instituteCode"
+                        placeholder="e.g. ASAN-849201"
+                        value={formData.instituteCode}
+                        onChange={handleChange}
+                        style={{ textTransform: 'uppercase', letterSpacing: '1px' }}
+                        required={isSignUp}
+                        autoComplete="off"
+                      />
+                    </div>
+                    <div className="auth-info-note">
+                      <KeyRound size={14} />
+                      <span>Enter the institute access code to view real-time fleet operations.</span>
+                    </div>
+                  </div>
+                </>
+              )}
+            </>
+          )}
+
+          <div className="auth-field-group">
+            <label htmlFor="email">Institute Email Address</label>
+            <div className="auth-input-wrapper">
+              <Mail size={16} className="auth-input-icon" />
+              <input
+                id="email"
+                type="email"
+                name="email"
+                placeholder="name@school.edu.in"
+                value={formData.email}
+                onChange={handleChange}
+                required
+                autoComplete="email"
+              />
+            </div>
+          </div>
+
+          {!requestingReview && <>
+<div className="auth-field-group">
+            <div className="auth-label-row">
+              <label htmlFor="password">Password</label>
+              {isSignUp ? (
+                <span className="auth-hint">Min. 6 characters</span>
+              ) : (
+                <button type="button" className="auth-forgot-btn" onClick={() => {
+                  setRecoveryMode('forgot');
+                  setError('');
+                  setSuccess('');
+                }}>
+                  Forgot password?
+                </button>
+              )}
+            </div>
+            <div className="auth-input-wrapper">
+              <Lock size={16} className="auth-input-icon" />
+              <input
+                id="password"
+                type={showPassword ? 'text' : 'password'}
+                name="password"
+                placeholder="••••••••"
+                value={formData.password}
+                onChange={handleChange}
+                required
+                autoComplete={isSignUp ? 'new-password' : 'current-password'}
+              />
+              <button
+                type="button"
+                className="auth-password-toggle"
+                onClick={() => setShowPassword(!showPassword)}
+                tabIndex="-1"
+                aria-label={showPassword ? 'Hide password' : 'Show password'}
+              >
+                {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
+              </button>
+            </div>
+          </div>
+
+          {isSignUp && (
+            <div className="auth-field-group">
+              <label htmlFor="confirmPassword">Confirm Password</label>
+              <div className="auth-input-wrapper">
+                <Lock size={16} className="auth-input-icon" />
+                <input
+                  id="confirmPassword"
+                  type={showPassword ? 'text' : 'password'}
+                  name="confirmPassword"
+                  placeholder="••••••••"
+                  value={formData.confirmPassword}
+                  onChange={handleChange}
+                  required={isSignUp}
+                  autoComplete="new-password"
+                />
+              </div>
+            </div>
+          )}
+
+          </>}
+
+          {selfService && (
+            <div className="auth-field-group">
+              <label htmlFor="school-reg-reference">School registration reference</label>
+              <input id="school-reg-reference" value={schoolReference} onChange={e => { resetSchoolOtp(); setSchoolReference(e.target.value); }} maxLength={128} disabled={loading} required />
+              {schoolChallenge && <>
+                <label htmlFor="school-reg-otp">Email verification code</label>
+                <input id="school-reg-otp" inputMode="numeric" autoComplete="one-time-code" value={schoolOtp}
+                  onChange={e => setSchoolOtp(e.target.value.replace(/[^0-9]/g,'').slice(0,6))} disabled={loading} required />
+                <button type="button" onClick={resetSchoolOtp} disabled={loading}>Start verification again</button>
+              </>}
+            </div>
+          )}
+          <button type="submit" className="auth-submit-btn" disabled={loading || (isSignUp && schoolSignupMode === 'checking')}>
+            {loading ? (
+              <span className="auth-spinner"></span>
+            ) : (
+              <>
+                <span>{selfService ? (schoolChallenge ? (requestingReview ? 'Verify email and submit request' : 'Verify email and create account') : 'Send verification code') : isSignUp ? 'Create ASAN Account' : 'Sign In to Dashboard'}</span>
+                <ArrowRight size={16} />
+              </>
+            )}
+          </button>
+        </form>
+        )}
+
+        {/* Footer info */}
+        <div className="auth-card-footer">
+          <div className="auth-footer-badge">
+            <ShieldCheck size={14} className="text-emerald-500" />
+            <span>Connected to MongoDB Atlas &bull; Secured with 256-bit Encryption</span>
+          </div>
+          {!recoveryMode && <p className="auth-footer-switch">
+            {isSignUp ? (
+              <>
+                Already have an account?{' '}
+                <button type="button" onClick={() => handleToggleMode(false)}>
+                  Sign In
+                </button>
+              </>
+            ) : (
+              <>
+                New to Asanrides?{' '}
+                <button type="button" onClick={() => handleToggleMode(true)}>
+                  Create an account
+                </button>
+              </>
+            )}
+          </p>}
+        </div>
+      </div>}
+    </div>
+  );
+}

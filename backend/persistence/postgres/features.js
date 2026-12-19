@@ -12,6 +12,15 @@ import {preparePostgresTracking} from './trackingComposition.js';
 import {createPostgresAuthSessions} from './authSessionsCore.js';
 import {createParentAuth} from './parentAuth.js';
 import {createPostgresDriverAuth,createPostgresDriverAuthRouter} from './driverAuth.js';
+import {createParentNotificationReader,parseParentNotificationPath} from './parentNotificationReads.js';
+
+export function mountParentNotificationReads(app,pool,{sessions}={}){
+ const read=createParentNotificationReader(pool,{sessions});
+ app.use('/api/notifications',(req,res,next)=>{
+  if(req.method!=='GET'||!parseParentNotificationPath(req.originalUrl))return next();
+  return read(req,res);
+ });
+}
 
 // Called only by the reviewed PostgreSQL runtime after its owned pool/schema
 // and additive migrations exist. SQL auth is explicit and requires 005.
@@ -41,6 +50,10 @@ export function attachPostgresFeatures(app,pool,options={}){
  const driverWorkspace=options.driverWorkspace?createDriverWorkspace(pool,{...options.driverWorkspace,driverAuth:auth?.driver,sessions:auth?.sessions}):null;
  if(driverWorkspace){app.use('/api/driver',driverWorkspace.driverRouter);app.use('/api/driver-request',driverWorkspace.requestRouter);}
  if(tracking)tracking.mount(app);
+ if(options.parentNotificationReads===true){
+  if(!auth||options.tracking?.productionEnabled!==true)throw new TypeError('Parent notification reads require production PostgreSQL authentication');
+  mountParentNotificationReads(app,pool,{sessions:auth.sessions});
+ }
  if(auth)auth.mount(app);
  return Object.freeze({simpleRecords,instituteRecords,adminRecords,workers,announcements,auth,finance,tracking,driverWorkspace});
 }

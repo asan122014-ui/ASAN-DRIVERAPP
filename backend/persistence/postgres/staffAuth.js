@@ -2,6 +2,8 @@ import {createHash, randomBytes} from 'node:crypto';
 import express from 'express';
 import bcrypt from 'bcryptjs';
 import {createPostgresInstituteInvitations} from './instituteInvitations.js';
+import {createInstituteSelfSignup} from './instituteSelfSignup.js';
+import {createInstituteRegistrationReview} from './instituteRegistrationReview.js';
 
 const roles = new Set(['Institute Admin', 'Transport Manager', 'Accounts/Admin Staff', 'Viewer']);
 const adminRoles = new Set(['superadmin', 'reviewer']);
@@ -30,12 +32,17 @@ const safeAdmin = row => ({_id: row._id, id: row._id, email: row.email, role: ro
 const safeInstitute = row => ({id: row._id, _id: row._id, name: row.name, email: row.email, role: row.role, instituteName: row.instituteName, instituteId: row.currentInstituteId, instituteCode: row.role === 'Institute Admin' ? row.instituteCode : '', instituteLocation: row.currentLocation ?? row.instituteLocation ?? null, sessionVersion: Number(row.sessionVersion)});
 
 /** SQL-only, opt-in authentication. No timers, default providers or env loading. */
-export function createPostgresStaffAuth(database, {sessions, otp, deliverReset, resetOrigin, invitations:invitationConfig, now = () => Date.now(), providerTimeoutMs = 10000} = {}) {
+export function createPostgresStaffAuth(database, {sessions, otp, deliverReset, resetOrigin, invitations:invitationConfig, selfSignup:selfSignupConfig, registrationReview:reviewConfig, now = () => Date.now(), providerTimeoutMs = 10000} = {}) {
   if (!database?.query || !database?.connect) throw new TypeError('A PostgreSQL pool is required');
   if (!sessions) throw new TypeError('PostgreSQL sessions are required');
   if (!Number.isInteger(providerTimeoutMs) || providerTimeoutMs < 1 || providerTimeoutMs > 30000) throw new TypeError('Invalid provider timeout');
   const adminRouter = express.Router(), instituteRouter = express.Router();
   const invitations=invitationConfig?createPostgresInstituteInvitations(database,{...invitationConfig,sessions,otp,now}):null;
+  if(reviewConfig!==undefined&&reviewConfig!==true)throw new TypeError('School registration review requires an explicit enabled gate');
+  if(reviewConfig&&selfSignupConfig)throw new TypeError('Conflicting school authority providers');
+  const review=reviewConfig?createInstituteRegistrationReview(database,{otp,now}):null;
+  if(review)selfSignupConfig={resolveVerifiedOwner:review.resolveVerifiedOwner};
+  const selfSignup=selfSignupConfig?createInstituteSelfSignup(database,{...selfSignupConfig,sessions,otp,now}):null;
   const invitationService=()=>{if(!invitations)throw hold('Verified institute invitations are not configured.','POSTGRES_INSTITUTE_REGISTRATION_HOLD');return invitations;};
   let origin;
   if (resetOrigin !== undefined) {
@@ -158,9 +165,21 @@ export function createPostgresStaffAuth(database, {sessions, otp, deliverReset, 
   }));
   adminRouter.get('/institute-invitations',requireAdmin,handle(async(req,res)=>res.json(await invitationService().listOwner(req.admin))));
   adminRouter.post('/institute-invitations/:id/revoke',requireAdmin,handle(async(req,res)=>res.json(await invitationService().revokeOwner(req.admin,req.params.id))));
-  adminRouter.use((_req, res) => res.status(404).json({success: false, message: 'Unknown admin account endpoint.'}));
 
-  instituteRouter.get('/auth/status', (_req, res) => res.json({configured: true, roles: [...roles], registrationAvailable: Boolean(invitations),invitationRequired:true}));
+  if(review){
+    instituteRouter.post('/auth/school-requests/send-otp',handle(async(req,res)=>{
+      await rate(req,'school-review-otp',normalizeEmail(req.body?.email),5);
+      res.json(await review.sendOtp(req.body));
+    }));
+    instituteRouter.post('/auth/school-requests',handle(async(req,res)=>{
+      await rate(req,'school-review-submit',normalizeEmail(req.body?.email),8);
+      res.status(201).json(await review.submit(req.body));
+    }));
+    adminRouter.get('/school-requests',requireAdmin,handle(async(req,res)=>res.json(await review.list(req.admin,req.query.status))));
+    adminRouter.post('/school-requests/:id/decision',requireAdmin,handle(async(req,res)=>res.json(await review.decide(req.admin,req.params.id,req.body))));
+  }
+  adminRouter.use((_req, res) => res.status(404).json({success: false, message: 'Unknown admin account endpoint.'}));
+  instituteRouter.get('/auth/status', (_req, res) => res.json({configured: true, roles: [...roles], registrationAvailable:Boolean(invitations||selfSignup),selfRegistrationAvailable:Boolean(selfSignup),schoolReviewAvailable:Boolean(review),invitationRequired:!selfSignup}));
   instituteRouter.get('/institutes', handle(async (_req, res) => {
     const rows = (await database.query('SELECT DISTINCT i.name,i.location FROM asan_app.institutes i JOIN asan_app.institute_users u ON u."instituteName"=i.name AND u."instituteCode"=i.code WHERE u."isActive"=true AND u."deletedAt" IS NULL ORDER BY i.name LIMIT 200')).rows;
     res.json({institutes: rows.map(row => row.name), instituteDetails: rows});
@@ -171,11 +190,13 @@ export function createPostgresStaffAuth(database, {sessions, otp, deliverReset, 
   }));
   instituteRouter.post('/auth/signup', handle(async (req, res) => {
     await rate(req, 'institute-signup', normalizeEmail(req.body?.email));
+    if(selfSignup&&req.body?.invitationToken===undefined){res.status(201).json(await selfSignup.signup(req.body));return;}
     if(!invitations)throw hold('Institute registration requires verified ownership or an approved invitation. Registration is held until that flow is available.', 'POSTGRES_INSTITUTE_REGISTRATION_HOLD');
     res.status(201).json(await invitations.signup(req.body));
   }));
   instituteRouter.post('/auth/send-signup-otp',handle(async(req,res)=>{
     await rate(req,'institute-signup-otp',normalizeEmail(req.body?.email),5);
+    if(selfSignup&&req.body?.invitationToken===undefined){res.json(await selfSignup.sendOtp(req.body));return;}
     res.json(await invitationService().sendOtp(req.body));
   }));
   instituteRouter.post('/auth/invitations/inspect',handle(async(req,res)=>{
