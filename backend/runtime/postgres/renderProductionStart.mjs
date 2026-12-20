@@ -8,6 +8,8 @@ import {createParentRouteEstimator} from '../../services/postgresParentRoutes.js
 import {postgresTripPhotoStorageFromEnvironment} from '../../services/postgresTripPhotoStorage.js';
 import {createRenderInstituteDocumentsPlan} from './renderInstituteDocuments.js';
 import {assertInstituteBridgeFeatureOff} from './instituteBridgeLedger.js';
+import {parentNotificationWriteMode} from './parentNotificationWriteAcl.js';
+import {schoolOfferReleaseMode} from './schoolOfferRelease.js';
 import {planSchoolReview} from './schoolReviewStartup.js';
 
 
@@ -40,6 +42,7 @@ export function renderProductionConfig(env=process.env){
    !/^srv-[a-z0-9]+(?:-[a-z0-9]+)*$/.test(env.ASAN_PRODUCTION_RENDER_SERVICE_ID??'')||env.RENDER_SERVICE_ID!==env.ASAN_PRODUCTION_RENDER_SERVICE_ID||env.RENDER_EXTERNAL_URL!==apiOrigin)throw fault('SQL_RENDER_RELEASE_WRONG_SERVICE');
  assertInstituteBridgeFeatureOff(env);
  if(env.ASAN_POSTGRES_CUTOVER!=='enabled')throw fault('SQL_PRODUCTION_CUTOVER_HELD');
+ if(schoolOfferReleaseMode(env))throw fault('SQL_SCHOOL_OFFERS_CHECKOUT_HELD');
  if(productionPaymentMode(env)!=='disabled')throw fault('SQL_CP4_LIVE_PAYMENTS_HELD');
  if(!/^[0-9]{1,5}$/.test(env.PORT??'')||Number(env.PORT)<1||Number(env.PORT)>65535||
     env.ASAN_PRODUCTION_TRANSPORT!=='mtls-relay'||env.ASAN_PRODUCTION_DATABASE!=='asanrides_prod'||
@@ -55,7 +58,7 @@ export function renderProductionConfig(env=process.env){
  const schoolReview=planSchoolReview(env,{email,from:sender});
  const estimateRoute=createParentRouteEstimator({apiKey:required(env,'ASAN_PRODUCTION_MAPS_API_KEY')});
  return {
-  purpose:'production',deploymentTarget:'render',host:'0.0.0.0',port:Number(env.PORT),origins,database,paymentEnv:env,parentNotificationReads:true,schoolReview,
+  purpose:'production',deploymentTarget:'render',host:'0.0.0.0',port:Number(env.PORT),origins,database,paymentEnv:env,parentNotificationReads:true,parentNotificationWrites:parentNotificationWriteMode(env),schoolReview,
   auth:{sessions:{secret:session},otp:{secret:otp,deliver:email.deliverOtp},
    parent:{securityEmailFrom:sender,accountActions:{estimateRoute}},driver:{rejectionSecret:rejection},...(schoolReview.enabled?{staff:{registrationReview:true}}:productionInstituteInviteOptions(env,{email,from:sender,origins}))},
   tracking:{productionEnabled:true,photoStorage:postgresTripPhotoStorageFromEnvironment(env)},

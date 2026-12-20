@@ -19,7 +19,7 @@ const dto=row=>({_id:row._id,id:row._id,invoiceId:row.invoiceId??null,bookingId:
 /** SQL-only manual ledger: never remits money, contacts a provider or starts a worker.
  * resolveProof must read an immutable, privately owned SQL upload receipt on the
  * supplied transaction client; it must not accept a caller's raw storage URL. */
-export function createPostgresPayoutLedger(pool,{sessions,clock=Date.now,resolveProof,paymentEnvironment='production',restrictedPayoutWrites=false}={}){
+export function createPostgresPayoutLedger(pool,{sessions,clock=Date.now,resolveProof,paymentEnvironment='production',restrictedPayoutWrites=false,restrictedCheckoutLocks=false}={}){
  if(!pool?.query||!pool?.connect||!sessions?.verifyAccess)throw TypeError('An owned SQL pool and strict SQL sessions are required');
  if(!['production','sandbox'].includes(paymentEnvironment))throw TypeError('Explicit payment environment required');
  const router=express.Router();
@@ -41,7 +41,7 @@ export function createPostgresPayoutLedger(pool,{sessions,clock=Date.now,resolve
   const amount=payoutPaise(b.quote?.distanceCharge),total=payoutPaise(b.quote?.totalMonthly);
   if(amount<=0||total<amount||payoutPaise(p.amount)!==total||payoutPaise(p.quoteSnapshot?.distanceCharge)!==amount||payoutPaise(p.quoteSnapshot?.totalMonthly)!==total)throw fail('Payment amount or locked fare snapshot needs review.');
   if(typeof b.assignedDriverId!=='string'||!/^[A-Z0-9][A-Z0-9-]{2,49}$/.test(b.assignedDriverId))throw fail('The booking driver link needs review.');
-  const drivers=(await c.query('SELECT "_id","driverId","accountSource","instituteId" FROM asan_app.drivers WHERE "driverId"=$1'+(lock?' FOR SHARE':''),[b.assignedDriverId])).rows;
+  const drivers=(await (lock&&restrictedCheckoutLocks?c.query('SELECT "_id","driverId","accountSource","instituteId" FROM asan_app.lock_checkout_booking_driver($1,$2)',[b._id,b.parentId]):c.query('SELECT "_id","driverId","accountSource","instituteId" FROM asan_app.drivers WHERE "driverId"=$1'+(lock?' FOR SHARE':''),[b.assignedDriverId]))).rows;
 
   if(drivers.length!==1||!parent||parent.accountSource!=='individual'||parent.instituteId||drivers[0].accountSource!=='individual'||drivers[0].instituteId)throw fail('Regular booking source ownership is ambiguous.');
   const first=Math.floor((amount+1)/2),parts=[first,amount-first];

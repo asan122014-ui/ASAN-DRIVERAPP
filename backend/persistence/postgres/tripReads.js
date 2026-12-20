@@ -8,6 +8,19 @@ const label=value=>typeof value==='string'?value.slice(0,512):'';
 const columns=`t.tracking_run_id,t."_id",t."driverId",t.parent,t.child,t."tripType",t.status,t."pickupStatus",t."pickupTime",t."dropStatus",t."dropTime",t."childName",t.route,t."routeDistanceKm",t.amount,t."paymentReceived",t."paymentMethod",t."paymentReceivedAt",t."startTime",t."endTime",t.duration,t."createdAt",t."updatedAt",t."instituteId",t."instituteRouteName",c.name AS child_name,c.status AS child_status,c.school AS child_school,c.grade AS child_grade,p.name AS parent_name,d.name AS driver_name,d."vehicleNumber" AS driver_vehicle,d."vehicleType" AS driver_vehicle_type`;
 const joins=` JOIN asan_app.children c ON c."_id"=t.child AND c."parentId"=t.parent JOIN asan_app.parents p ON p."_id"=t.parent LEFT JOIN asan_app.drivers d ON d."driverId"=t."driverId" AND d."instituteId" IS NOT DISTINCT FROM t."instituteId"`;
 function dto(row){return {_id:row._id,id:row._id,trackingRunId:row.tracking_run_id,driverId:row.driverId,parent:{_id:row.parent,name:label(row.parent_name)},child:{_id:row.child,name:label(row.child_name),status:row.child_status,school:label(row.child_school),grade:label(row.child_grade)},tripType:row.tripType,status:row.status,pickupStatus:row.pickupStatus===true,pickupTime:row.pickupTime,dropStatus:row.dropStatus===true,dropTime:row.dropTime,childName:label(row.child_name),route:{from:label(row.route?.from),to:label(row.route?.to)},routeDistanceKm:number(row.routeDistanceKm),amount:number(row.amount),paymentReceived:row.paymentReceived===true,paymentMethod:row.paymentMethod,paymentReceivedAt:row.paymentReceivedAt,startTime:row.startTime,endTime:row.endTime,duration:number(row.duration),createdAt:row.createdAt,updatedAt:row.updatedAt,instituteId:row.instituteId,instituteRouteName:label(row.instituteRouteName),driver:row.driver_name?{driverId:row.driverId,name:label(row.driver_name),vehicleNumber:label(row.driver_vehicle),vehicleType:row.driver_vehicle_type}:null};}
+const rosterColumns=',c.location AS pickup_point,c."dropLocationCoords" AS drop_point,c."pickupLocation" AS pickup_label,c."dropoffLocation" AS drop_label,c."pickupTime" AS planned_pickup,c."dropoffTime" AS planned_drop,c."eveningPickup" AS evening_pickup,c."eveningDrop" AS evening_drop';
+function point(raw){
+ const [lat,lng]=raw?.type==='Point'&&Array.isArray(raw.coordinates)?[raw.coordinates[1],raw.coordinates[0]]:[raw?.lat,raw?.lng];
+ return typeof lat==='number'&&Math.abs(lat)<=90&&typeof lng==='number'&&Math.abs(lng)<=180?{lat,lng}:null;
+}
+function rosterDto(row){
+ const evening=row.tripType==='afternoon';
+ return {_id:row.child,tripId:row._id,name:label(row.child_name),status:row.child_status,runId:row.tracking_run_id,
+  tripType:row.tripType,startTime:row.startTime,location:point(row.pickup_point),dropLocationCoords:point(row.drop_point),
+  pickupLocation:label(row.pickup_label),dropoffLocation:label(row.drop_label),
+  pickupTime:label(evening?row.evening_pickup:row.planned_pickup),dropoffTime:label(evening?row.evening_drop:row.planned_drop),
+  actualPickupTime:row.pickupTime,actualDropTime:row.dropTime};
+}
 function dayBounds(input){
  const value=input instanceof Date?new Date(+input+330*60000).toISOString().slice(0,10):input;
  if(typeof value!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(value)||Number(value.slice(0,4))<100)throw problem('Invalid date. Use YYYY-MM-DD.');
@@ -39,6 +52,7 @@ export function createTripReadsRouter(pool,{authenticate,clock=()=>new Date()}={
  async function list(req,kind,{active=false,details=false}={}){return read(req,kind,async(c,actor)=>{
   if(kind==='driver')ownDriver(req,actor);else if(String(req.params.parentId)!==String(actor.id??actor._id))throw problem('You cannot access another Parent\'s trip history.',403);
   const values=[],where=[scope(actor,kind,values)],{limit,cursor}=page(req.query);
+  const roster=active&&kind==='driver'&&req.query.roster==='1';
   if(active){
    if(actor.status!=='approved')throw problem('Driver approval is required.',403);
    const at=now();values.push(String(actor.id??actor._id),actor.driverId,at,new Date(+at-10800000));const base=values.length-3;
@@ -46,8 +60,8 @@ export function createTripReadsRouter(pool,{authenticate,clock=()=>new Date()}={
   }
   if(details){const type=String(req.params.tripType??'').trim().toLowerCase();if(!['morning','afternoon'].includes(type))throw problem('Invalid trip type.');const bounds=dayBounds(req.params.date);values.push(type,bounds.start,bounds.end);where.push(`t."tripType"=$${values.length-2} AND t."createdAt">=$${values.length-1} AND t."createdAt"<$${values.length}`);}
   const order=details?'ASC':'DESC',comparator=details?'>':'<';if(cursor){values.push(new Date(cursor[0]),cursor[1]);where.push(`(COALESCE(t."createdAt",'epoch'::timestamptz),t."_id") ${comparator} ($${values.length-1}::timestamptz,$${values.length}::text)`);}
-  values.push(limit+1);const rows=(await c.query(`SELECT ${columns} FROM asan_app.trips t${joins} WHERE ${where.join(' AND ')} ORDER BY COALESCE(t."createdAt",'epoch'::timestamptz) ${order},t."_id" ${order} LIMIT $${values.length}`,values)).rows,hasMore=rows.length>limit;rows.length=Math.min(rows.length,limit);const last=rows.at(-1);
-  return {success:true,message:'Success',data:rows.map(dto),pagination:{limit,hasMore,nextCursor:hasMore?Buffer.from(JSON.stringify([last.createdAt??new Date(0),last._id])).toString('base64url'):null}};
+  values.push(limit+1);const rows=(await c.query(`SELECT ${columns}${roster?rosterColumns:''} FROM asan_app.trips t${joins} WHERE ${where.join(' AND ')} ORDER BY COALESCE(t."createdAt",'epoch'::timestamptz) ${order},t."_id" ${order} LIMIT $${values.length}`,values)).rows,hasMore=rows.length>limit;rows.length=Math.min(rows.length,limit);const last=rows.at(-1);
+  return {success:true,message:'Success',data:rows.map(roster?rosterDto:dto),pagination:{limit,hasMore,nextCursor:hasMore?Buffer.from(JSON.stringify([last.createdAt??new Date(0),last._id])).toString('base64url'):null}};
  });}
  router.get('/parent/:parentId',handler(req=>{if(!oid(req.params.parentId))throw problem('Invalid Parent ID.');return list(req,'parent');}));
  router.get('/history/:driverId',handler(req=>list(req,'driver')));

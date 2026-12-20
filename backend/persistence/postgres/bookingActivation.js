@@ -34,7 +34,7 @@ async function queueNotice(client,{booking,kind,recipient,now,availableTokens}) 
 // The caller owns a single transaction and has already locked current Parent,
 // eligible Captain, booking and payment, then written the verified capture.
 // A rejected/failed step rolls back the payment, service, payouts and outbox.
-export function createBookingActivation({ensureBookingPayouts}={}) {
+export function createBookingActivation({ensureBookingPayouts,restrictedCheckoutLocks=false}={}) {
  if(typeof ensureBookingPayouts!=='function')throw new TypeError('Atomic payout schedule is required');
  return async function finalizeCaptured(client,{booking,payment,actor,receipt,now}){
   now=new Date(now);
@@ -48,8 +48,8 @@ export function createBookingActivation({ensureBookingPayouts}={}) {
   if(wallet?.status!=='PAID'||wallet.paymentId!==confirmedId||!wallet.paidAt||wallet.orderId!==payment.orderId)throw held();
   const parent=(await client.query(`SELECT "_id","driverId","driverIds","fcmTokens" FROM asan_app.parents
        WHERE "_id"=$1 AND "isActive"=true AND "deletedAt" IS NULL AND "accountSource"='individual' AND "instituteId" IS NULL FOR UPDATE`,[actor._id])).rows[0];
-  const driver=(await client.query(`SELECT "driverId","fcmTokens" FROM asan_app.drivers WHERE "driverId"=$1 AND status='approved'
-       AND "isActive"=true AND "deletedAt" IS NULL AND "accountSource"='individual' AND "instituteId" IS NULL FOR SHARE`,[booking.assignedDriverId])).rows[0];
+  const driver=(await (restrictedCheckoutLocks?client.query('SELECT "driverId","fcmTokens" FROM asan_app.lock_checkout_booking_driver($1,$2)',[booking._id,actor._id]):client.query(`SELECT "driverId","fcmTokens" FROM asan_app.drivers WHERE "driverId"=$1 AND status='approved'
+       AND "isActive"=true AND "deletedAt" IS NULL AND "accountSource"='individual' AND "instituteId" IS NULL FOR SHARE`,[booking.assignedDriverId]))).rows[0];
   if(!parent||!driver)throw held();
   const ids=idsFor(booking);if(booking.quote?.childCount!==ids.length)throw held('BOOKING_CHILDREN_REVIEW');
   const children=(await client.query(`SELECT "_id","activeBookingId","driverId" FROM asan_app.children

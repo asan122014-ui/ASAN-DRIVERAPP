@@ -26,7 +26,7 @@ function publicInvoice(row){
 }
 const paid=row=>row.status==='Paid'&&row.paymentStatus==='Success';
 
-export function createInstituteInvoiceCheckoutRouter(pool,{sessions,gateway,keyId,environment,clock=()=>new Date(),providerTimeoutMs=10000}={}){
+export function createInstituteInvoiceCheckoutRouter(pool,{sessions,gateway,keyId,environment,clock=()=>new Date(),providerTimeoutMs=10000,restrictedCheckoutLocks=false}={}){
  if(typeof pool?.query!=='function'||typeof pool?.connect!=='function'||typeof sessions?.verifyAccess!=='function')throw TypeError('Owned SQL pool and current Parent verifier are required');
  if(!['sandbox','production'].includes(environment)||typeof keyId!=='string'||!(environment==='sandbox'?/^rzp_test_[A-Za-z0-9]+$/:/^rzp_live_[A-Za-z0-9]+$/).test(keyId))throw TypeError('Explicit matching gateway mode and key ID required');
  if(!gateway||['createOrder','inspectOrder','verifyCheckoutSignature'].some(k=>typeof gateway[k]!=='function'))throw TypeError('An explicit verified gateway adapter is required');
@@ -51,10 +51,10 @@ export function createInstituteInvoiceCheckoutRouter(pool,{sessions,gateway,keyI
    if(!invoice)throw issue('Invoice not found.',404,'INVOICE_NOT_FOUND');
    if(invoice.billingSource!=='institute_fixed')throw issue('Distance-based invoice checkout is not enabled in this SQL migration.',503,'INVOICE_DISTANCE_CHECKOUT_HOLD');
    if(invoice.instituteId!==actor.instituteId)throw issue('Invoice membership needs review.',403,'INVOICE_TENANT_MISMATCH');
-   const institute=(await c.query('SELECT "_id",name FROM asan_app.institutes WHERE "_id"=$1 FOR SHARE',[invoice.instituteId])).rows[0];
+   const institute=(await (restrictedCheckoutLocks?c.query('SELECT * FROM asan_app.lock_checkout_invoice_institute($1,$2)',[invoice._id,parentId]):c.query('SELECT "_id",name FROM asan_app.institutes WHERE "_id"=$1 FOR SHARE',[invoice.instituteId]))).rows[0];
    const parent=(await c.query('SELECT "_id","accountSource","instituteId","instituteName","isActive","deletedAt" FROM asan_app.parents WHERE "_id"=$1',[parentId])).rows[0];
    const child=(await c.query('SELECT "_id","parentId","instituteId","instituteName","accountSource","isActive","deletedAt" FROM asan_app.children WHERE "_id"=$1 FOR SHARE',[invoice.childId])).rows[0];
-   const driver=(await c.query('SELECT "_id","driverId","instituteId","instituteName","accountSource","isActive","deletedAt",status FROM asan_app.drivers WHERE "driverId"=$1 AND "instituteId"=$2 FOR SHARE',[invoice.driverId,invoice.instituteId])).rows[0];
+   const driver=(await (restrictedCheckoutLocks?c.query('SELECT * FROM asan_app.lock_checkout_invoice_driver($1,$2)',[invoice._id,parentId]):c.query('SELECT "_id","driverId","instituteId","instituteName","accountSource","isActive","deletedAt",status FROM asan_app.drivers WHERE "driverId"=$1 AND "instituteId"=$2 FOR SHARE',[invoice.driverId,invoice.instituteId]))).rows[0];
    if(!institute||invoice.instituteName!==institute.name||actor.instituteName!==institute.name||!parent||parent.instituteName!==institute.name||parent.isActive!==true||parent.deletedAt||parent.accountSource!=='institute'||parent.instituteId!==invoice.instituteId||
       !child||child.instituteName!==institute.name||child.isActive!==true||child.deletedAt||child.accountSource!=='institute'||child.parentId!==parentId||child.instituteId!==invoice.instituteId||
       !driver||driver.instituteName!==institute.name||driver.isActive!==true||driver.deletedAt||driver.status!=='approved'||driver.accountSource!=='institute'||driver.instituteId!==invoice.instituteId)throw issue('Invoice account references need review before payment.',409,'INVOICE_MEMBERSHIP_HOLD');

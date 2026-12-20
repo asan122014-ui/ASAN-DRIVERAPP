@@ -1,3 +1,4 @@
+import {mountParentNotificationActions} from './parentNotificationActions.js';
 import {createDriverWorkspace} from './driverWorkspace.js';
 import {attachSimpleRecords} from './simpleRecords.js';
 import {attachInstituteRecords} from './instituteRecords.js';
@@ -53,6 +54,7 @@ export function attachPostgresFeatures(app,pool,options={}){
  if(options.parentNotificationReads===true){
   if(!auth||options.tracking?.productionEnabled!==true)throw new TypeError('Parent notification reads require production PostgreSQL authentication');
   mountParentNotificationReads(app,pool,{sessions:auth.sessions});
+  if(options.parentNotificationWrites===true)mountParentNotificationActions(app,pool,{sessions:auth.sessions});
  }
  if(auth)auth.mount(app);
  return Object.freeze({simpleRecords,instituteRecords,adminRecords,workers,announcements,auth,finance,tracking,driverWorkspace});

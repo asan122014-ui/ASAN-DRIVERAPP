@@ -45,15 +45,15 @@ export function preparePostgresFinance(pool,{auth,config,simpleRecords}){
     (!disabled&&!live&&config?.testOnly!==true))throw new TypeError('Explicit payment mode and authentication required');
  const {sessions}=auth,authApi={sessions,authenticate:sessions.verifyAccess};
  const billing=createPostgresBillingInvoices(pool,{sessions,clock:config.clock});
- const payouts=createPostgresPayoutLedger(pool,{sessions,clock:config.clock,resolveProof:config.resolvePayoutProof,paymentEnvironment:environment,restrictedPayoutWrites:live||disabled});
+ const payouts=createPostgresPayoutLedger(pool,{sessions,clock:config.clock,resolveProof:config.resolvePayoutProof,paymentEnvironment:environment,restrictedPayoutWrites:live||disabled,restrictedCheckoutLocks:live});
  const school=createSchoolBookingsRouter(pool,{clock:config.clock,...config.school,...authApi});
  const commute=createCommuteBookingsRouter(pool,{now:config.clock,...config.commute,...authApi});
  const gateway=config.gateway;
  const keyId=config.keyId;
  const keyPattern=live?/^rzp_live_[A-Za-z0-9]+$/:/^rzp_test_[A-Za-z0-9]+$/;
  if(gateway&&!(typeof keyId==='string'&&keyPattern.test(keyId)))throw new TypeError('Payment key must match the selected mode');
- const common={...authApi,gateway,keyId,environment,clock:config.clock};
- const finalizeCaptured=createBookingActivation({ensureBookingPayouts:payouts.ensureBookingPayouts});
+ const common={...authApi,gateway,keyId,environment,clock:config.clock,restrictedCheckoutLocks:live};
+ const finalizeCaptured=createBookingActivation({ensureBookingPayouts:payouts.ensureBookingPayouts,restrictedCheckoutLocks:live});
  const checkout=gateway?createBookingCheckoutRouter(pool,{...common,finalizeCaptured,onCaptured:finalizeCaptured}):null;
  const invoiceCheckout=gateway?createInstituteInvoiceCheckoutRouter(pool,common):null;
  function mount(app) {

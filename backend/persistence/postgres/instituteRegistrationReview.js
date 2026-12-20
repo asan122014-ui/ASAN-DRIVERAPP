@@ -54,10 +54,10 @@ export function createInstituteRegistrationReview(pool,{otp,now=()=>new Date()}=
    await c.query('COMMIT');return {success:true,data:view(r.rows[0])};
   }catch(e){await c.query('ROLLBACK').catch(()=>{});if(e.code==='23505')throw duplicate();throw e;}finally{c.release();}
  }
- async function resolveVerifiedOwner(ref){
+ async function resolveVerifiedOwner(ref,client){
   if(typeof ref!=='string'||!/^[a-zA-Z0-9][a-zA-Z0-9:-]{2,127}$/.test(ref))return null;
   // The exact server-approved row is the only authority; unreviewed input is never trusted.
-  const {rows:[r]}=await pool.query("SELECT school_reference,school_name,email,campus FROM asan_app.institute_registration_requests WHERE school_reference=$1 AND state='approved' AND approved_until>$2",[ref.toLowerCase(),time()]);
+  const {rows:[r]}=await (client??pool).query("SELECT school_reference,school_name,email,campus FROM asan_app.institute_registration_requests WHERE school_reference=$1 AND state='approved' AND approved_until>$2"+(client?" FOR SHARE":""),[ref.toLowerCase(),time()]);
   return r?{status:'verified',schoolReference:r.school_reference,schoolName:r.school_name,ownerEmail:r.email,campus:r.campus}:null;
  }
  return Object.freeze({sendOtp,submit,list,decide,resolveVerifiedOwner});

@@ -1,3 +1,4 @@
+import {schoolOfferReleaseMode, isSchoolOfferReleasePath, assertSchoolOfferReleaseAcl, assertSchoolOfferReleaseHistory, createSchoolOfferExpiry, mountSchoolOfferRelease} from './schoolOfferRelease.js';
 import {createPaymentSupervisor} from './paymentSupervisor.js';
 import {createPaymentWebhookRouter} from '../../persistence/postgres/paymentWebhookInbox.js';
 import {createPaymentRecovery} from '../../persistence/postgres/paymentRecovery.js';
@@ -7,6 +8,7 @@ import {Server as SocketServer} from 'socket.io';
 import {randomUUID} from 'node:crypto';
 import {attachPostgresFeatures} from '../../persistence/postgres/features.js';
 import {openNativePool,verifyNativeProductionDatabase,verifyNativeStagingDatabase} from './nativePool.js';
+import {assertParentNotificationWriteAcl} from './parentNotificationWriteAcl.js';
 import {assertParentFeedReadAcl} from './parentFeedReadAcl.js';
 import {assertSchoolReviewAcl,createSchoolReviewSupervisor} from './schoolReviewStartup.js';
 import {mountStagingManagement} from './management.js';
@@ -43,6 +45,8 @@ export async function startProductionPostgres(input,deps={}){
  // listener. This runtime mounts live checkout and starts reconciliation.
  if(process.env.ASAN_POSTGRES_CUTOVER!=='enabled')throw fail('SQL_PRODUCTION_CUTOVER_HELD');
  const paymentMode=productionPaymentMode(input?.paymentEnv);
+ const schoolOffers=schoolOfferReleaseMode(input?.paymentEnv);
+ if(schoolOffers&&paymentMode!=='live')throw fail('SQL_SCHOOL_OFFERS_CHECKOUT_HELD');
  const origins=new Set(input?.origins??[]);
  const expectedDatabase=input?.database?.expectedDatabase;
  const render=input?.deploymentTarget==='render';
@@ -59,12 +63,12 @@ export async function startProductionPostgres(input,deps={}){
  const tracking=input.tracking;
  if(tracking?.productionEnabled!==true||tracking.testOnly===true||
     ['read','upload','remove'].some(key=>typeof tracking.photoStorage?.[key]!=='function'))throw fail('SQL_PRODUCTION_TRACKING_CONFIGURATION_REQUIRED');
- return startConfiguredStaging({...input,origins,tracking,paymentMode},{...deps,verifyDatabase:deps.verifyDatabase??verifyNativeProductionDatabase});
+ return startConfiguredStaging({...input,origins,tracking,paymentMode,schoolOffers},{...deps,verifyDatabase:deps.verifyDatabase??verifyNativeProductionDatabase});
 }
 
 async function startConfiguredStaging(config,{openPool=openNativePool,verifyDatabase=verifyNativeStagingDatabase,
  attachFeatures=attachPostgresFeatures,createHttpServer=createServer,preparePayments=prepareLivePaymentStartup,prepareInstituteEnrollmentDocuments}={}){
- let supervisor,schoolReviewWorker,pool,server,bundle,io,trackingSockets,documentService,closePromise,ready=false;
+ let supervisor,schoolReviewWorker,schoolOfferExpiry,pool,server,bundle,io,trackingSockets,documentService,closePromise,ready=false;
  function close(){
   if(closePromise)return closePromise;
   closePromise=(async()=>{ready=false;
@@ -75,6 +79,7 @@ async function startConfiguredStaging(config,{openPool=openNativePool,verifyData
   if(server?.listening)await new Promise(resolve=>{const deadline=setTimeout(()=>server.closeAllConnections(),10000);deadline.unref();server.close(()=>{clearTimeout(deadline);resolve();});server.closeIdleConnections();});
   await drained;
   await drainedSchoolReview;
+  await schoolOfferExpiry?.stop();
   if(bundle?.workers)await bundle.workers.stop();
   try{await documentService?.close();}
   finally{if(pool)await pool.end();}
@@ -91,6 +96,10 @@ async function startConfiguredStaging(config,{openPool=openNativePool,verifyData
   }else if(config.auth?.staff?.registrationReview===true||schoolReview?.mailEnabled===true)throw fail('SQL_SCHOOL_REVIEW_CONFIGURATION_INVALID');
   const parentNotificationReads=config.purpose==='production'&&config.parentNotificationReads===true;
   if(parentNotificationReads)await assertParentFeedReadAcl(pool);
+  const parentNotificationWrites=config.parentNotificationWrites===true;
+  if(parentNotificationWrites){if(!parentNotificationReads)throw fail('SQL_PARENT_NOTIFICATION_WRITE_CONFIGURATION_INVALID');await assertParentNotificationWriteAcl(pool);}
+  const schoolOffers=config.purpose==='production'&&config.schoolOffers===true;
+  if(schoolOffers){await assertSchoolOfferReleaseHistory(pool);await assertSchoolOfferReleaseAcl(pool);}
   const payments=config.purpose==='production'&&config.paymentMode==='live'?await preparePayments(pool,config.paymentEnv):null;
   const app=express();app.disable('x-powered-by');app.set('trust proxy',false);
   app.use((req,res,next)=>{
@@ -126,7 +135,8 @@ async function startConfiguredStaging(config,{openPool=openNativePool,verifyData
    app.use(payments.webhookPath,payments.webhook);
    supervisor=payments.supervisor;
   }
-  app.use(express.json({limit:'64kb'}));
+  const sharedJson=express.json({limit:'64kb'});
+  app.use((req,res,next)=>schoolOffers&&isSchoolOfferReleasePath(req.originalUrl)?next():sharedJson(req,res,next));
   if(config.purpose==='fresh-app-staging'){
    const getRoutes=new Set(['/api/parent/me','/api/driver-auth/me','/api/admin-auth/me',
     '/api/admin/dashboard','/api/admin/analytics','/api/admin/drivers','/api/admin/logs',
@@ -165,8 +175,12 @@ async function startConfiguredStaging(config,{openPool=openNativePool,verifyData
     documentSessionConfig=value;
    }}};
   }
-  bundle=attachFeatures(app,pool,{auth,workers:config.workers,tracking,finance,parentNotificationReads});
+  bundle=attachFeatures(app,pool,{auth,workers:config.workers,tracking,finance,parentNotificationReads,parentNotificationWrites});
   if(!bundle.auth)throw fail('SQL_AUTHENTICATION_CONFIGURATION_REQUIRED');
+  if(schoolOffers){
+   mountSchoolOfferRelease(app,pool,bundle.auth);
+   schoolOfferExpiry=createSchoolOfferExpiry(pool,bundle.auth);
+  }
   if(documentsEnabled){
    if(typeof documentSessionConfig?.verifyInstituteClaims!=='function')throw fail('SQL_INSTITUTE_DOCUMENT_SERVICE_INVALID');
    try{documentService=await prepareInstituteEnrollmentDocuments({pool,...documentSessionConfig});}
@@ -191,6 +205,7 @@ async function startConfiguredStaging(config,{openPool=openNativePool,verifyData
   await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(config.port,config.host,()=>{server.off('error',reject);resolve();});});
   supervisor?.start();
   schoolReviewWorker?.start();
+  schoolOfferExpiry?.start();
   trackingSockets?.start();
   ready=true;
   return Object.freeze({address:server.address(),close,scope:config.purpose,productionReady:false});

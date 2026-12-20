@@ -16,17 +16,17 @@ export function createInstituteSelfSignup(pool,{otp,sessions,resolveVerifiedOwne
  if(!pool?.query||!otp?.issue||!otp?.consume||!sessions?.issueAccess||typeof resolveVerifiedOwner!=='function')throw TypeError('Verified school ownership source required');
  // resolveVerifiedOwner is a server-side adapter to an independently verified source.
  // Its input is only a public school reference; requester data must never create authority.
- async function verified(body){
-  const ref=body?.schoolReference,email=emailValue(body?.email),location=locationValue(body?.instituteLocation);
+ async function verified(body,client){
+  const rawRef=body?.schoolReference,ref=refValid(rawRef)?rawRef.toLowerCase():null,email=emailValue(body?.email),location=locationValue(body?.instituteLocation);
   if(!refValid(ref)||!email||!location||(body?.role!==undefined&&body.role!=='Institute Admin'))throw invalid();
-  const row=await resolveVerifiedOwner(ref);
+  const row=await resolveVerifiedOwner(ref,client);
   const schoolName=clean(row?.schoolName,200),verifiedEmail=emailValue(row?.ownerEmail);
   const campus=locationValue(row?.campus);
   if(row?.status!=='verified'||!schoolName||!verifiedEmail||email!==verifiedEmail||row.schoolReference!==ref||!campus||
     Math.abs(location.lat-campus.lat)>0.005||Math.abs(location.lng-campus.lng)>0.005)throw unavailable();
   const nameKey=normalizedName(schoolName);
   const ctx={email,purpose:'institute_self_signup',subject:ref,binding:hash(JSON.stringify([ref,schoolName,verifiedEmail,campus,location]))};
-  return {ref,email,location:{...location,address:campus.address},schoolName,nameKey,ctx};
+  return {ref,email,location:campus,schoolName,nameKey,ctx};
  }
  async function available(c,v){
   const r=await c.query("SELECT EXISTS(SELECT 1 FROM asan_app.institute_self_signup_claims WHERE school_reference=$1 OR school_name_key=$2) OR EXISTS(SELECT 1 FROM asan_app.institutes WHERE lower(regexp_replace(btrim(name),'[[:space:]]+',' ','g'))=$2 OR lower(btrim(\"adminEmail\"))=$3) OR EXISTS(SELECT 1 FROM asan_app.institute_users WHERE lower(btrim(email))=$3) AS claimed",[v.ref,v.nameKey,v.email]);
@@ -45,6 +45,8 @@ export function createInstituteSelfSignup(pool,{otp,sessions,resolveVerifiedOwne
   try{return await otp.consume({...v.ctx,code,challengeId},async c=>{
    // Unique school reference, normalized school name and owner email are durable.
    // The OTP, school, first admin and new session are committed together.
+   const fresh=await verified(body,c);
+   if(fresh.ctx.binding!==v.ctx.binding)throw unavailable();
    await available(c,v);
    const id=randomBytes(12).toString('hex'),uid=randomBytes(12).toString('hex'),accessCode='ASAN-'+randomBytes(16).toString('hex').toUpperCase(),date=new Date(now());
    const loc=JSON.stringify(v.location);

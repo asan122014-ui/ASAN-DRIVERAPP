@@ -6,6 +6,7 @@ export const productionCapturePermissions=Object.freeze([
   'children','driverpayouts','active_drivers','childlocationchangerequests','parents','drivers','institutes','live_payment_webhook_inbox','loginbudgets']),
  ...table(['INSERT'],['bookingpayments','booking_checkout_intents','invoice_checkout_intents','notifications','pushdeliveries','live_payment_webhook_inbox','loginbudgets','admin_activity_events']),
  ...table(['UPDATE'],['live_payment_webhook_inbox','loginbudgets']),
+ ...columns('notifications',['SELECT'],['_id']),
  ...columns('driverpayouts',['INSERT'],['_id','bookingId','invoiceId','driverId','installment','amount','sourceHash','createdAt','updatedAt']),
  ...columns('bookings',['UPDATE'],['paymentId','paidAt','serviceStartsAt','serviceEndsAt','status','updatedAt']),
  ...columns('bookingpayments',['UPDATE'],['orderId','status','paymentId','paidAt','updatedAt']),
@@ -32,6 +33,15 @@ export async function productionCaptureAcl(client){
    AND NOT has_table_privilege(current_user,'asan_app.driverpayouts','DELETE')
    AND NOT has_column_privilege(current_user,'asan_app.driverpayouts','status','INSERT')
    AND NOT has_column_privilege(current_user,'asan_app.driverpayouts','proof','INSERT')
+   AND has_function_privilege(current_user,'asan_app.geo_point(jsonb)','EXECUTE')
+   AND NOT EXISTS (
+    SELECT 1 FROM unnest(ARRAY['lock_checkout_booking_driver','lock_checkout_invoice_institute','lock_checkout_invoice_driver']) AS f(name)
+    LEFT JOIN pg_proc fn ON fn.oid=to_regprocedure(format('asan_app.%I(text,text)',f.name))
+    WHERE fn.oid IS NULL OR fn.prosecdef IS NOT TRUE OR fn.proowner=(SELECT oid FROM pg_roles WHERE rolname=current_user)
+      OR has_function_privilege(current_user,fn.oid,'EXECUTE') IS NOT TRUE
+      OR EXISTS (SELECT 1 FROM aclexplode(coalesce(fn.proacl,acldefault('f',fn.proowner))) acl
+                 WHERE acl.grantee=0 AND acl.privilege_type='EXECUTE')
+   )
    AND EXISTS (
     SELECT 1 FROM pg_attrdef d JOIN pg_attribute a ON a.attrelid=d.adrelid AND a.attnum=d.adnum
     WHERE d.adrelid='asan_app.driverpayouts'::regclass AND a.attname='status'

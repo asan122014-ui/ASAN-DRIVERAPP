@@ -48,11 +48,11 @@ export function createPaymentRecovery(pool,{testOnly,liveEnabled=false,keyId,gat
   const sessions={verifyAccess};let result;
   try{
    if(intent.kind==='booking'){
-    const ledger=createPostgresPayoutLedger(pool,{sessions,clock:now,paymentEnvironment:environment,restrictedPayoutWrites:live});
-    const service=createBookingCheckout(pool,{authenticate:verifyAccess,gateway:readGateway,environment,keyId,clock:now,finalizeCaptured:createBookingActivation({ensureBookingPayouts:ledger.ensureBookingPayouts})});
+    const ledger=createPostgresPayoutLedger(pool,{sessions,clock:now,paymentEnvironment:environment,restrictedPayoutWrites:live,restrictedCheckoutLocks:live});
+    const service=createBookingCheckout(pool,{authenticate:verifyAccess,gateway:readGateway,environment,keyId,clock:now,restrictedCheckoutLocks:live,finalizeCaptured:createBookingActivation({ensureBookingPayouts:ledger.ensureBookingPayouts,restrictedCheckoutLocks:live})});
     result=await service.status(capability,intent.record_id);
    }else{
-    const router=createInstituteInvoiceCheckoutRouter(pool,{sessions,gateway:readGateway,environment,keyId,clock:now});
+    const router=createInstituteInvoiceCheckoutRouter(pool,{sessions,gateway:readGateway,environment,keyId,clock:now,restrictedCheckoutLocks:live});
     result=await router.invoiceCheckoutService.order(capability,intent.record_id);
    }
   }catch(e){

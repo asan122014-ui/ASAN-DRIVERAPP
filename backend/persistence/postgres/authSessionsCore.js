@@ -89,7 +89,7 @@ export function createPostgresAuthSessions(pool,{secret,clock=Date.now,mobileAcc
  }
  async function verifyAccess(token,{kind},c=pool){
   const d=claims(token,kind),row=await account(c,kind,d.id,c!==pool),t=now();
-  const session=(await c.query('SELECT * FROM asan_app.authsessions WHERE "_id"=$1 AND "accountId"=$2 AND kind=$3'+(c!==pool?' FOR SHARE':''),[d.sid,d.id,kind])).rows[0];
+  const session=(await c.query('SELECT "revokedAt","expiresAt","lastRenewedAt","accountVersion","instituteId" FROM asan_app.authsessions WHERE "_id"=$1 AND "accountId"=$2 AND kind=$3'+(c!==pool?' FOR SHARE':''),[d.sid,d.id,kind])).rows[0];
   assertCurrent(session,row,t);
   if(d.sv!==Number(row.sessionVersion??0)||(d.instituteId||null)!==dbTenant(row)||(d.role??null)!==(row.role??null))throw invalid('SESSION_REVOKED');
   return {...actorOf(row),sid:d.sid,sessionId:d.sid};

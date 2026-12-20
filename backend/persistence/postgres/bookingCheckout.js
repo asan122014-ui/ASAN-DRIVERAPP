@@ -28,7 +28,7 @@ function quoteAmount(booking){
 
 
 // Opt-in local composition. All gateway behavior is supplied explicitly; never loads credentials/providers.
-export function createBookingCheckout(pool,{sessions,authenticate=sessions?.verifyAccess,gateway,environment,keyId,onCaptured,finalizeCaptured=onCaptured,clock=()=>new Date(),providerTimeoutMs=10000,checkoutLimit=30}={}){
+export function createBookingCheckout(pool,{sessions,authenticate=sessions?.verifyAccess,gateway,environment,keyId,onCaptured,finalizeCaptured=onCaptured,clock=()=>new Date(),providerTimeoutMs=10000,checkoutLimit=30,restrictedCheckoutLocks=false}={}){
  if(typeof pool?.query!=='function'||typeof pool?.connect!=='function'||typeof authenticate!=='function')throw TypeError('Owned SQL pool and current Parent session verifier required');
  if(!['sandbox','production'].includes(environment)||typeof keyId!=='string'||!(environment==='sandbox'?/^rzp_test_[A-Za-z0-9]+$/:/^rzp_live_[A-Za-z0-9]+$/).test(keyId))throw TypeError('Explicit matching gateway mode and key ID required');
  if(!gateway||['createOrder','inspectOrder','verifyCheckoutSignature'].some(k=>typeof gateway[k]!=='function'))throw TypeError('An explicit verified gateway adapter is required');
@@ -61,7 +61,7 @@ export function createBookingCheckout(pool,{sessions,authenticate=sessions?.veri
  }
  async function available(client,booking){
   if(booking.status!=='awaiting_payment'||!booking.assignedDriverId||booking.couponAppliedAt||booking.paidAt)throw err('Payment is available after the driver accepts.');
-  const driver=(await client.query('SELECT "_id" FROM asan_app.active_drivers WHERE "driverId"=$1 AND status=\'approved\' AND "isActive"=true AND "accountSource"=\'individual\' AND "instituteId" IS NULL FOR SHARE',[booking.assignedDriverId])).rows[0];
+  const driver=(await (restrictedCheckoutLocks?client.query('SELECT "_id" FROM asan_app.lock_checkout_booking_driver($1,$2)',[booking._id,booking.parentId]):client.query('SELECT "_id" FROM asan_app.active_drivers WHERE "driverId"=$1 AND status=\'approved\' AND "isActive"=true AND "accountSource"=\'individual\' AND "instituteId" IS NULL FOR SHARE',[booking.assignedDriverId]))).rows[0];
   if(!driver)throw err('The assigned driver is not currently eligible for this booking.');
   const ids=Array.isArray(booking.childIds)&&booking.childIds.length?booking.childIds:[booking.childId];
   if(!ids.length||ids.length>20||ids.some(value=>typeof value!=='string'||!ID.test(value))||new Set(ids).size!==ids.length||(booking.childId&&!ids.includes(booking.childId))||Number(booking.quote?.childCount)!==ids.length)throw err('Booking children need review before payment.');

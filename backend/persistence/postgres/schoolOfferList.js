@@ -1,8 +1,8 @@
 const fail=(status,code)=>Object.assign(new Error(code),{status,code});
 // Only the exact driver can view a current finite SQL-issued School offer.
 // No endpoint mount, response addresses, provider calls, or database writes.
-export function createSchoolOfferList(pool,{testOnly,driverAuth,clock=()=>new Date(),includeDetails=false}={}){
- if(testOnly!==true||typeof pool?.connect!=='function'||typeof driverAuth?.authenticate!=='function')throw TypeError('Explicit isolated School offer read configuration required');
+export function createSchoolOfferList(pool,{testOnly,productionEnabled,driverAuth,clock=()=>new Date(),includeDetails=false}={}){
+ if((testOnly===true)===(productionEnabled===true)||productionEnabled===true&&includeDetails||typeof pool?.connect!=='function'||typeof driverAuth?.authenticate!=='function')throw TypeError('Explicit isolated School offer read configuration required');
  return Object.freeze({async list(token){
   const c=await pool.connect();
   try{
@@ -13,7 +13,7 @@ export function createSchoolOfferList(pool,{testOnly,driverAuth,clock=()=>new Da
    if(!driver?.driverId||driver.status!=='approved'||driver.accountSource!=='individual'||driver.instituteId||driver.deletedAt||driver.isActive!==true)throw fail(403,'SCHOOL_OFFER_DRIVER_REQUIRED');
    const now=new Date(clock());if(!Number.isFinite(+now))throw TypeError('Invalid offer clock');
    const {rows}=await c.query(`
-    SELECT o.request_id AS "requestId", o.booking_id AS "bookingId", o.expires_at AS "expiresAt", o.generation, b.child, b.route, b.quote, b."startDate"
+    SELECT o.request_id AS "requestId", o.booking_id AS "bookingId", o.expires_at AS "expiresAt", o.generation${includeDetails?', b.child, b.route, b.quote, b."startDate"':''}
     FROM asan_app.school_offer_issuance o
     JOIN asan_app.drivers d ON d."_id"=o.driver_id AND d."driverId"=o.driver_ref
     JOIN asan_app.driverrequests r ON r."_id"=o.request_id AND r."bookingId"=o.booking_id AND r."parentId"=o.parent_id
