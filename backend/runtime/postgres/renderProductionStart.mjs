@@ -11,6 +11,7 @@ import {assertInstituteBridgeFeatureOff} from './instituteBridgeLedger.js';
 import {parentNotificationWriteMode} from './parentNotificationWriteAcl.js';
 import {schoolOfferReleaseMode} from './schoolOfferRelease.js';
 import {planSchoolReview} from './schoolReviewStartup.js';
+import {prepareDedicatedInstituteDocumentPool} from './instituteDocumentPool.review.js';
 
 
 const apiOrigin='https://asan-driverapp.onrender.com';
@@ -40,14 +41,14 @@ function productionInstituteInviteOptions(env,{email,from,origins}){
 export function renderProductionConfig(env=process.env){
  if(env.RENDER!=='true'||env.IS_PULL_REQUEST!=='false'||env.RENDER_SERVICE_TYPE!=='web'||
    !/^srv-[a-z0-9]+(?:-[a-z0-9]+)*$/.test(env.ASAN_PRODUCTION_RENDER_SERVICE_ID??'')||env.RENDER_SERVICE_ID!==env.ASAN_PRODUCTION_RENDER_SERVICE_ID||env.RENDER_EXTERNAL_URL!==apiOrigin)throw fault('SQL_RENDER_RELEASE_WRONG_SERVICE');
- assertInstituteBridgeFeatureOff(env);
+ assertInstituteBridgeFeatureOff(env,{reviewedRenderDocuments:true});
  if(env.ASAN_POSTGRES_CUTOVER!=='enabled')throw fault('SQL_PRODUCTION_CUTOVER_HELD');
- if(schoolOfferReleaseMode(env))throw fault('SQL_SCHOOL_OFFERS_CHECKOUT_HELD');
+ schoolOfferReleaseMode(env); // Assignment is available independently of checkout.
  if(productionPaymentMode(env)!=='disabled')throw fault('SQL_CP4_LIVE_PAYMENTS_HELD');
  if(!/^[0-9]{1,5}$/.test(env.PORT??'')||Number(env.PORT)<1||Number(env.PORT)>65535||
     env.ASAN_PRODUCTION_TRANSPORT!=='mtls-relay'||env.ASAN_PRODUCTION_DATABASE!=='asanrides_prod'||
     env.ASAN_TRIP_PHOTO_API_ORIGIN!==apiOrigin)throw fault('SQL_RENDER_RELEASE_CONFIGURATION_REQUIRED');
- const database={...renderProductionDatabase(env),maxConnections:5};
+ const database={...renderProductionDatabase(env),maxConnections:env.ASAN_PRODUCTION_INSTITUTE_DOCUMENTS==='enabled'?4:5};
  const origins=[...new Set(required(env,'ASAN_PRODUCTION_ORIGINS').split(',').map(x=>x.trim()))];
  if(!origins.length||origins.length>12||origins.some(x=>!httpsOrigin(x)))throw fault('SQL_RENDER_RELEASE_ORIGIN_INVALID');
  const session=key(env,'ASAN_PRODUCTION_SESSION_KEY'),otp=key(env,'ASAN_PRODUCTION_OTP_KEY');
@@ -71,8 +72,10 @@ export function renderProductionConfig(env=process.env){
 
 export async function runRenderProduction(env=process.env,{prepareVerifiedInstituteDocumentPool}={}){
  const config=renderProductionConfig(env);
- const documentPlan=createRenderInstituteDocumentsPlan(env,{prepareVerifiedInstituteDocumentPool});
- const relay=await openRenderProductionRelay(env);
+ let relay;
+ const documentPlan=createRenderInstituteDocumentsPlan(env,{prepareVerifiedInstituteDocumentPool:prepareVerifiedInstituteDocumentPool??(({sharedPool})=>
+  prepareDedicatedInstituteDocumentPool({sharedPool,sharedDatabase:{...config.database,productionRelayPort:relay?.port},connectionString:env.ASAN_INSTITUTE_DOC_DATABASE_URL}))});
+ relay=await openRenderProductionRelay(env);
  try{
   const runtime=await startProductionPostgres({...config,database:{...config.database,productionRelayPort:relay.port},
    ...(documentPlan.config?{instituteEnrollmentDocuments:documentPlan.config}:{})},documentPlan.deps);

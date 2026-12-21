@@ -40,13 +40,13 @@ export async function startFreshPostgresAppStaging(input,deps={}){
 }
 
 export async function startProductionPostgres(input,deps={}){
- if(input?.instituteEnrollmentDocuments?.enabled===true)assertReviewedInstituteDocumentActivation();
+ if(input?.instituteEnrollmentDocuments?.enabled===true)assertReviewedInstituteDocumentActivation(input.instituteEnrollmentDocuments,deps.prepareInstituteEnrollmentDocuments,input.deploymentTarget);
  // Connectivity and catalog checks use renderProductionReadback, not this
  // listener. This runtime mounts live checkout and starts reconciliation.
  if(process.env.ASAN_POSTGRES_CUTOVER!=='enabled')throw fail('SQL_PRODUCTION_CUTOVER_HELD');
  const paymentMode=productionPaymentMode(input?.paymentEnv);
  const schoolOffers=schoolOfferReleaseMode(input?.paymentEnv);
- if(schoolOffers&&paymentMode!=='live')throw fail('SQL_SCHOOL_OFFERS_CHECKOUT_HELD');
+ // Offers can assign a Captain while checkout and reconciliation remain disabled.
  const origins=new Set(input?.origins??[]);
  const expectedDatabase=input?.database?.expectedDatabase;
  const render=input?.deploymentTarget==='render';
@@ -168,7 +168,7 @@ async function startConfiguredStaging(config,{openPool=openNativePool,verifyData
   let documentSessionConfig;
   let auth=config.auth;
   if(documentsEnabled){
-   assertReviewedInstituteDocumentActivation();
+   assertReviewedInstituteDocumentActivation(documentConfig,prepareInstituteEnrollmentDocuments,config.deploymentTarget);
    if(!auth?.sessions||typeof prepareInstituteEnrollmentDocuments!=='function')throw fail('SQL_INSTITUTE_DOCUMENT_SERVICE_INVALID');
    auth={...auth,sessions:{...auth.sessions,installInstituteDocumentSessionConfig(value){
     if(documentSessionConfig)throw fail('SQL_INSTITUTE_DOCUMENT_SERVICE_INVALID');

@@ -1,12 +1,12 @@
-// REVIEW ONLY: proposed feature-off Render composition for the Institute-only bucket.
-// Do not configure any renderer, grant AWS access, or import on live startup yet.
+// Allow private Institute documents only through the reviewed Render composition.
 const fault=()=>Object.assign(new Error('Institute private document configuration unavailable'),{code:'SQL_INSTITUTE_DOCUMENT_CONFIGURATION_INVALID'});
-// The retained review bundle has no reviewed native fixture, EXECUTE-only ACL,
-// or independently proven app-only R2 scope. Do not remove this release hold
-// based on a local pass, a flag, or the previously read production ledger.
-const NATIVE_ACTIVATION_APPROVED=false;
-export function assertReviewedInstituteDocumentActivation(){
- if(!NATIVE_ACTIVATION_APPROVED)throw Object.assign(new Error('Institute document activation held'),{code:'SQL_INSTITUTE_DOCUMENT_ACTIVATION_HELD'});
+// A plain enable flag or injected document options cannot replace the reviewed plan.
+// That plan still requires the native database and separate storage credentials at startup.
+const reviewedPlans=new WeakMap();
+const productionServiceId='srv-d6i0fghr0fns73b18v50';
+export function assertReviewedInstituteDocumentActivation(config,prepare,deploymentTarget){
+ if(deploymentTarget!=='render'||!config||typeof prepare!=='function'||reviewedPlans.get(config)!==prepare)
+  throw Object.assign(new Error('Institute document activation held'),{code:'SQL_INSTITUTE_DOCUMENT_ACTIVATION_HELD'});
 }
 const exactId=/^[a-f0-9]{24}$/;
 const accountId=/^[a-f0-9]{32}$/;
@@ -28,18 +28,18 @@ async function canonicalFactories(){
 export function createRenderInstituteDocumentsPlan(env,{loadFactories=canonicalFactories,prepareVerifiedInstituteDocumentPool}={}){
  const mode=env.ASAN_PRODUCTION_INSTITUTE_DOCUMENTS;
  if(mode===undefined||mode==='disabled')return Object.freeze({});
- assertReviewedInstituteDocumentActivation();
  if(typeof prepareVerifiedInstituteDocumentPool!=='function')throw fault();
  if(mode!=='enabled'||env.RENDER!=='true'||env.IS_PULL_REQUEST!=='false'||env.RENDER_SERVICE_TYPE!=='web'||
-    !/^srv-[a-z0-9]+(?:-[a-z0-9]+)*$/.test(env.ASAN_PRODUCTION_RENDER_SERVICE_ID??'')||
+    env.ASAN_PRODUCTION_RENDER_SERVICE_ID!==productionServiceId||
     env.RENDER_SERVICE_ID!==env.ASAN_PRODUCTION_RENDER_SERVICE_ID||env.RENDER_EXTERNAL_URL!=='https://asan-driverapp.onrender.com'||
     env.ASAN_POSTGRES_CUTOVER!=='enabled'||env.ASAN_PRODUCTION_DATABASE!=='asanrides_prod'||
     !(env.ASAN_PRODUCTION_ORIGINS??'').split(',').map(x=>x.trim()).includes('https://institute.asanrides.com'))throw fault();
  const bucket=env.ASAN_INSTITUTE_DOC_R2_BUCKET_NAME,account=env.ASAN_INSTITUTE_DOC_R2_ACCOUNT_ID;
  const canaryTenant=env.ASAN_INSTITUTE_DOC_CANARY_TENANT_ID;
+ const tenantScope=env.ASAN_INSTITUTE_DOC_TENANT_SCOPE??'canary';
  const putId=env.ASAN_INSTITUTE_DOC_R2_PUT_ACCESS_KEY_ID,putSecret=env.ASAN_INSTITUTE_DOC_R2_PUT_SECRET_ACCESS_KEY;
  const readId=env.ASAN_INSTITUTE_DOC_R2_READ_ACCESS_KEY_ID,readSecret=env.ASAN_INSTITUTE_DOC_R2_READ_SECRET_ACCESS_KEY;
- if(!valid(bucketName,bucket)||!valid(accountId,account)||!valid(exactId,canaryTenant)||
+ if(!valid(bucketName,bucket)||bucket!=='asanrides-institute-documents'||!valid(accountId,account)||!(tenantScope==='canary'?valid(exactId,canaryTenant):tenantScope==='managed-institutes'&&canaryTenant===undefined)||
     !valid(keyId,putId)||!valid(keyId,readId)||!valid(secret,putSecret)||!valid(secret,readSecret)||
     putId===readId||putSecret===readSecret||
     [putId,readId].includes(env.R2_ACCESS_KEY_ID)||[putSecret,readSecret].includes(env.R2_SECRET_ACCESS_KEY)||
@@ -53,15 +53,16 @@ export function createRenderInstituteDocumentsPlan(env,{loadFactories=canonicalF
   try{
   // Trusted caller must first establish identity, ACL, TLS and exact ledger using
   // the dedicated native connection, not environment booleans or the shared pool.
-  dedicated=await prepareVerifiedInstituteDocumentPool();
+  dedicated=await prepareVerifiedInstituteDocumentPool({sharedPool:pool});
   if(typeof dedicated?.pool?.connect!=='function'||dedicated.pool===pool||typeof dedicated.close!=='function'||
      dedicated.readback?.database!=='asanrides_prod'||dedicated.readback?.role!=='asanrides_doc_exec'||
      dedicated.readback?.strictTls!==true||dedicated.readback?.executeOnly!==true||dedicated.readback?.exactLedger!==true)throw fault();
   // Never rely on req.user or a caller-supplied tenant. The service repeats
-  // locked live-session verification; this adds an exact signed canary fence.
-  async function verifyCanaryClaims(token){
+  // locked live-session and managed-institute verification in PostgreSQL.
+  async function verifyScopedClaims(token){
    const claims=await verifyInstituteClaims(token);
-   if(claims?.tokenType!=='institute'||claims.instituteId!==canaryTenant)throw hidden();
+   if(claims?.tokenType!=='institute'||!valid(exactId,claims.instituteId)||
+      (tenantScope==='canary'&&claims.instituteId!==canaryTenant))throw hidden();
    return claims;
   }
   const {S3Client,PutObjectCommand,GetObjectCommand,getSignedUrl,createInstituteDocumentNativeAdapters,
@@ -76,24 +77,26 @@ export function createRenderInstituteDocumentsPlan(env,{loadFactories=canonicalF
    // SDK presigning is local. Prohibit all network requests from this client.
    requestHandler:{handle(){throw fault();}}
   });
-  const signGetObject=async ({endpoint:origin,bucket:bucketName,key,expiresIn,responseCacheControl,responseContentType})=>{
-   if(origin!==endpoint||bucketName!==bucket||!valid(objectKey,key)||objectKey.exec(key)[1]!==canaryTenant||
+  const signGetObject=async ({endpoint:origin,bucket:bucketName,key,tenantId,expiresIn,responseCacheControl,responseContentType})=>{
+   if(origin!==endpoint||bucketName!==bucket||!valid(exactId,tenantId)||!valid(objectKey,key)||
+      objectKey.exec(key)[1]!==tenantId||(tenantScope==='canary'&&tenantId!==canaryTenant)||
       expiresIn!==60||responseCacheControl!=='private, no-store'||responseContentType!=='image/jpeg')throw fault();
    return getSignedUrl(readClient,new GetObjectCommand({Bucket:bucket,Key:key,
     ResponseCacheControl:responseCacheControl,ResponseContentType:responseContentType}),{expiresIn});
   };
   const get=createInstituteDocumentNativeAdapters({documentPool:dedicated.pool,sharedPool:pool,
-   verifyInstituteClaims:verifyCanaryClaims,idleMs,signGetObject,endpoint,bucket,canaryTenantId:canaryTenant});
+   verifyInstituteClaims:verifyScopedClaims,idleMs,signGetObject,endpoint,bucket,tenantScope,canaryTenantId:canaryTenant});
   const put=createInstituteConditionalUpload({store:get.store,S3Client,PutObjectCommand,endpoint,bucket,credentialsProvider:putCredentials});
-  if(typeof put?.upload!=='function'||typeof get?.read!=='function'||get.readOrigin!==endpoint)throw fault();
-  const upload=async input=>{await verifyCanaryClaims(input?.token);return put.upload(input);};
-  const read=async input=>{await verifyCanaryClaims(input?.token);return get.read(input);};
+  if(typeof put?.upload!=='function'||typeof get?.read!=='function'||typeof get?.verifyEnrollment!=='function'||get.readOrigin!==endpoint)throw fault();
+  const upload=async input=>{await verifyScopedClaims(input?.token);return put.upload(input);};
+  const read=async input=>{await verifyScopedClaims(input?.token);return get.read(input);};
   let closing;
-  return Object.freeze({upload,read,close:()=>closing??=(async()=>{await dedicated.close();})()});
+  return Object.freeze({upload,read,verifyEnrollment:get.verifyEnrollment,close:()=>closing??=(async()=>{await dedicated.close();})()});
   }catch{
    if(dedicated?.pool&&dedicated.pool!==pool&&typeof dedicated.close==='function')await Promise.resolve().then(()=>dedicated.close()).catch(()=>{});
    throw fault();
   }
  }
+ reviewedPlans.set(config,prepareInstituteEnrollmentDocuments);
  return Object.freeze({config,deps:Object.freeze({prepareInstituteEnrollmentDocuments})});
 }

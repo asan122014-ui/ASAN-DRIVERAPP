@@ -18,7 +18,7 @@ import {createParentAuth} from '../persistence/postgres/parentAuth.js';
 import {createPostgresDriverAuth,createPostgresDriverAuthRouter} from '../persistence/postgres/driverAuth.js';
 const db = new PGlite(); let server;
 const pool={query:(...a)=>db.query(...a),connect:async()=>({query:(...a)=>db.query(...a),release(){}})};
-const issued=[]; let official=true;
+const issued=[]; let official=true, approvedInTransaction=true;
 try{
  await db.exec('CREATE ROLE asanrides_prod_app NOLOGIN;');
  for(const m of await productionMigrationManifest())await db.exec(m.sql);
@@ -36,13 +36,13 @@ try{
  const app=express();app.use(express.json());
  const factories={createSessions:createPostgresAuthSessions,createParent:createParentAuth,createDriver:createPostgresDriverAuth,createDriverRouter:createPostgresDriverAuthRouter};
  const opts={sessions:{secret:Buffer.alloc(32,1)},otp:{secret:Buffer.alloc(32,2),deliver:async m=>{assert.equal(m.email,owner);issued.push(m);return {accepted:true,id:'test-no-email'}}}};
- const m=preparePostgresAuth(pool,{...opts,staff:{selfSignup:{resolveVerifiedOwner:async ref=>official?directory.resolveVerifiedOwner(ref):null}}},factories);m.mount(app);
+ const m=preparePostgresAuth(pool,{...opts,staff:{selfSignup:{resolveVerifiedOwner:async (ref,client)=>official&&(!client||approvedInTransaction)?directory.resolveVerifiedOwner(ref):null}}},factories);m.mount(app);
  mountStagingManagement(app,{auth:m,instituteRecords:createInstituteRecords(pool)});
  server=await new Promise((resolve,reject)=>{const s=app.listen(0,'127.0.0.1',()=>resolve(s));s.once('error',reject)});
  const url='http://127.0.0.1:'+server.address().port+'/api/institute/auth';
  const panelApi='http://127.0.0.1:'+server.address().port+'/api/institute/dashboard';
  const req=async(p,body,token)=>{const r=await fetch(url+p,{method:body?'POST':'GET',headers:{...(body?{'Content-Type':'application/json'}:{}),...(token?{Authorization:'Bearer '+token}:{})},body:body&&JSON.stringify(body)});return [r.status,await r.json()];};
- const form={schoolReference:'fixture:school',email:owner,name:'Fixture Owner',password:'Only-a-fixture-password!',role:'Institute Admin',instituteLocation:campus};
+ const form={schoolReference:'FiXtUrE:School',email:owner,name:'Fixture Owner',password:'Only-a-fixture-password!',role:'Institute Admin',instituteLocation:{...campus,lat:0.002,address:'Unapproved nearby pin'}};
  const ok=async(p,b,status,t)=>{const [s,v]=await req(p,b,t);assert.equal(s,status,JSON.stringify(v));return v;};
  assert.equal((await ok('/status',null,200)).selfRegistrationAvailable,true);
  await ok('/send-signup-otp',{...form,schoolReference:'unknown:school'},403);
@@ -54,7 +54,10 @@ try{
  const verified={...form,challengeId:started.challengeId,otp:code};
  await ok('/signup',{...verified,otp:code==='000000'?'000001':'000000'},400);
  official=false;await ok('/signup',verified,403);official=true;
- const registered=await ok('/signup',verified,201);assert.match(registered.user.instituteCode,/^ASAN-[0-9A-F]{32}$/);
+ approvedInTransaction=false;await ok('/signup',verified,403);approvedInTransaction=true;
+ assert.equal((await db.query('SELECT count(*)::int AS n FROM asan_app.institutes')).rows[0].n,0);
+ assert.equal((await db.query('SELECT count(*)::int AS n FROM asan_app.institute_users')).rows[0].n,0);
+ const registered=await ok('/signup',verified,201);assert.match(registered.user.instituteCode,/^ASAN-[0-9A-F]{32}$/);assert.deepEqual(registered.user.instituteLocation,campus);
  const profile=await ok('/me',null,200,registered.token);assert.equal(profile.user.instituteId,registered.user.instituteId);
  const login=await ok('/sign-in',{email:owner,password:form.password},200);assert.equal(login.user.instituteId,profile.user.instituteId);
  await ok('/signup',verified,409);await ok('/send-signup-otp',form,409);assert.equal(issued.length,1);

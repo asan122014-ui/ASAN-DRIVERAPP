@@ -31,7 +31,7 @@ export async function assertSchoolReviewAcl(pool){
   const identity=(await c.query("SELECT current_database()='asanrides_prod' AND current_user='asanrides_prod_app' AS ready")).rows[0];
   if(identity?.ready!==true)throw fail('SQL_SCHOOL_REVIEW_WRONG_DATABASE_ROLE');
   const history=(await c.query('SELECT name,ordinal,digest FROM asan_app.runtime_migrations ORDER BY ordinal')).rows;
-  if(!['school-review-14','checkout-15','school-offers-16'].includes(await verifyInstituteBridgeHistory(history)))throw fail('SQL_SCHOOL_REVIEW_MIGRATION_REQUIRED');
+  if(!['school-review-14','checkout-15','school-offers-16','institute-enrollment-documents-17'].includes(await verifyInstituteBridgeHistory(history)))throw fail('SQL_SCHOOL_REVIEW_MIGRATION_REQUIRED');
   const expected=Object.entries(columns).flatMap(([table,ops])=>Object.entries(ops).flatMap(([op,names])=>names.map(column=>({table,op,column}))));
   const result=(await c.query(`WITH expected AS
    (SELECT "table",op,"column" FROM jsonb_to_recordset($1::jsonb) AS m("table" text,op text,"column" text)),

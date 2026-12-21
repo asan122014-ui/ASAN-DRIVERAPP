@@ -1,7 +1,7 @@
 import express from 'express';
 import {canWritePath,canWriteModule} from '../../institute/permissions.js';
 import {postgresAdminOperation} from '../../persistence/postgres/adminHttp.js';
-import {mountSqlInstituteDocuments} from './instituteDocumentsHttp.js';
+import {mountSqlInstituteDocuments,instituteDocumentBearer} from './instituteDocumentsHttp.js';
 
 const respond=work=>async(req,res)=>{try{const value=await work(req);res.json(value);}catch(error){const status=[400,401,403,404,409,429,502,503].includes(error?.status)?error.status:503;res.status(status).json({success:false,message:status===503?'This operation is temporarily unavailable.':error.message});}};
 
@@ -38,8 +38,15 @@ export function mountStagingManagement(app,bundle,{instituteDocuments={}}={}){
  panel.put('/records/:module/:id',moduleWrite,respond(req=>records.save(req.user,req.params.module,{data:req.body?.data},{id:req.params.id,expectedUpdatedAt:req.body?.updatedAt})));
  panel.delete('/records/:module/:id',moduleWrite,respond(req=>records.deleteRecord(req.user,req.params.module,req.params.id,req.body?.deleteLinkedAccount===true)));
  panel.get('/enrollment/status',respond(async req=>{const institute=await records.enrollmentInstitute(req.user);return {enabled:true,driverPrefix:institute.driverPrefix};}));
- panel.post('/enrollment/preview',respond(async req=>({rows:await records.enrollBatch(req.user,req.body?.rows,{preview:true}),message:'Preview only. No records saved.'})));
- panel.post('/enrollment/commit',respond(async req=>({rows:await records.enrollBatch(req.user,req.body?.rows),message:'Accounts and assignments saved.'})));
+
+ const enrollmentOptions=(req,preview)=>{
+  const token=instituteDocumentBearer(req);
+  const service=instituteDocuments.service;
+  return {preview,...(instituteDocuments.enabled===true&&typeof service?.verifyEnrollment==='function'&&token
+   ?{verifyDocuments:input=>service.verifyEnrollment({...input,token})}:{})};
+ };
+ panel.post('/enrollment/preview',respond(async req=>({rows:await records.enrollBatch(req.user,req.body?.rows,enrollmentOptions(req,true)),message:'Preview only. No records saved.'})));
+ panel.post('/enrollment/commit',respond(async req=>({rows:await records.enrollBatch(req.user,req.body?.rows,enrollmentOptions(req,false)),message:'Accounts and assignments saved.'})));
  panel.get('/routes/:id/families',respond(req=>records.routeFamilies(req.user,req.params.id)));
  panel.put('/routes/:id/families',respond(req=>records.assignRouteFamilies(req.user,req.params.id,req.body?.students)));
  panel.get('/routes/:id/home-pickups',respond(req=>records.homePickupPlan(req.user,req.params.id)));

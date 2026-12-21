@@ -81,7 +81,7 @@ export function createInstituteEnrollment(database,{scope,transaction}){
   }
   return {kind:'child',name:child.name,id:text(child._id),driverId:driver?.driverId??'',invoiceId:invoice?text(invoice._id):undefined};
  }
- async function enrollAccount(client,row,institute){
+ async function enrollAccount(client,row,institute,verifyDocuments){
   const table=row.kind==='driver'?'drivers':'parents';
   const existing=(await client.query(`SELECT * FROM asan_app.active_${table} WHERE email=$1 OR phone=$2 ORDER BY "_id" FOR UPDATE`,[row.email,row.phone])).rows;
   if(existing.length>1||existing[0]&&(!member(existing[0],institute)||existing[0].email!==row.email||existing[0].phone!==row.phone))throw enrollmentError('This contact is already registered to another account.',409);
@@ -91,8 +91,10 @@ export function createInstituteEnrollment(database,{scope,transaction}){
    data.homeLocation={type:'Point',coordinates:[row.home.lng,row.home.lat]};
   }else{
    if(previous&&previous.status!=='approved')throw enrollmentError('This driver is suspended or under review.',409);
-   const assets=(await client.query('SELECT * FROM asan_app.instituteenrollmentassets WHERE "instituteId"=$1 AND "_id"=ANY($2::text[]) AND "deletedAt" IS NULL',[institute._id,Object.values(row.documents)])).rows;
-   for(const field of documentFields){if(!assets.some(asset=>asset._id===row.documents[field]&&asset.field===field))throw enrollmentError('A document is missing or belongs to another Institute.');data[field]='/api/institute/enrollment/documents/'+row.documents[field];}
+   if(typeof verifyDocuments!=='function')throw enrollmentError('Private driver document verification is temporarily unavailable.',503);
+   if(await verifyDocuments({client,tenantId:text(institute._id),documents:row.documents})!==true)
+    throw enrollmentError('A document is missing or belongs to another Institute.');
+   for(const field of documentFields)data[field]='/api/institute/enrollment/documents/'+row.documents[field];
    Object.assign(data,{vehicleNumber:row.vehicleNumber,vehicleType:row.vehicleType.toLowerCase(),licenseNumber:row.licenseNumber});
    if(!previous){const next=(await client.query('UPDATE asan_app.institutes SET "driverSequence"=coalesce("driverSequence",0)+1 WHERE "_id"=$1 RETURNING "driverSequence"',[institute._id])).rows[0];data.driverId=`${institute.driverPrefix}-DRV-${String(next.driverSequence).padStart(4,'0')}`;data.status='approved';data.approvedAt=new Date();}
   }
@@ -105,11 +107,11 @@ export function createInstituteEnrollment(database,{scope,transaction}){
   if(!previous)await notice(client,account,row.kind,'Welcome to Institute transport',`${institute.name} registered your transport account. Sign in with your registered email and verification code.`);
   return {kind:row.kind,name:account.name,id:text(account._id),driverId:account.driverId};
  }
- async function enrollBatch(user,input,{preview=false}={}){
+ async function enrollBatch(user,input,{preview=false,verifyDocuments}={}){
   const rows=normalizeBatch(input);
   try{return await transaction(async client=>{
    const institute=await enabled(user,client);await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',[text(institute._id)+':enrollment']);
-   const result=[];for(const row of [...rows].sort((a,b)=>Number(a.kind==='child')-Number(b.kind==='child')))result.push(await (row.kind==='child'?enrollChild(client,row,institute):enrollAccount(client,row,institute)));
+   const result=[];for(const row of [...rows].sort((a,b)=>Number(a.kind==='child')-Number(b.kind==='child')))result.push(await (row.kind==='child'?enrollChild(client,row,institute):enrollAccount(client,row,institute,verifyDocuments)));
    if(preview)throw Object.assign(new Error('Preview rollback'),{previewResult:result});return result;
   });}catch(error){if(error.previewResult)return error.previewResult;if(error.code==='23505')throw enrollmentError('A duplicate account or reference was found. Refresh and preview again.',409);throw error;}
  }

@@ -13,7 +13,7 @@ const unavailable='Institute documents are temporarily unavailable.';
 const noStore=res=>res.set({'Cache-Control':'private, no-store','Referrer-Policy':'no-referrer'});
 const reject=(res,status,message)=>res.status(status).json({message});
 const validOrigin=value=>{try{const u=new URL(value);return u.protocol==='https:'&&u.origin===value&&!u.username&&!u.password;}catch{return false;}};
-const token=req=>{const t=/^Bearer\s+([^\s]+)$/i.exec(req.get('authorization')??'')?.[1];return t&&t.length<=8192?t:null;};
+export const instituteDocumentBearer=req=>{const t=/^Bearer\s+([^\s]+)$/i.exec(req.get('authorization')??'')?.[1];return t&&t.length<=8192?t:null;};
 function failure(res,error){
  const status=[400,401,403,404,409,413,429].includes(error?.status)?error.status:503;
  const messages={400:'Check the document type and image.',401:'Sign in again.',403:'Document access is restricted.',404:'Document not found.',409:'The document changed. Try again.',413:'Upload one image of at most 10 MB.',429:'Please wait before uploading another document.'};
@@ -32,7 +32,7 @@ export function mountSqlInstituteDocuments(panel,{enabled=false,service,readOrig
  let active=0;
  function scope(req,res,upload){
   noStore(res);
-  const bearer=token(req),principal=req.user;
+  const bearer=instituteDocumentBearer(req),principal=req.user;
   if(!bearer||!id.test(principal?.id??principal?._id??'')||!id.test(principal?.instituteId??'')){reject(res,401,'Sign in again.');return;}
   if(upload?principal.role!=='Institute Admin':!readRoles.has(principal.role)){reject(res,403,'Document access is restricted.');return;}
   if(!available){reject(res,503,unavailable);return;}

@@ -4,6 +4,8 @@ import {pathToFileURL} from 'node:url';
 import {planSchoolReview,assertSchoolReviewAcl,createSchoolReviewSupervisor} from '../runtime/postgres/schoolReviewStartup.js';
 import {instituteBridgeManifest,verifyInstituteBridgeHistory} from '../runtime/postgres/instituteBridgeLedger.js';
 
+import {createInstituteRegistrationReview} from '../persistence/postgres/instituteRegistrationReview.js';
+
 const envOff={};
 assert.deepEqual(planSchoolReview(envOff),{enabled:false,mailEnabled:false});
 assert.throws(()=>planSchoolReview({ASAN_SCHOOL_REVIEW_MAIL:'enabled'}),{code:'SQL_SCHOOL_REVIEW_FLAGS_INVALID'});
@@ -26,6 +28,8 @@ const row=([ordinal,name,digest])=>({ordinal,name,digest});
 assert.equal(await verifyInstituteBridgeHistory(manifest.current.map(row)),'current-12');
 assert.equal(await verifyInstituteBridgeHistory(manifest.successor.map(row)),'successor-13');
 assert.equal(await verifyInstituteBridgeHistory(manifest.schoolReview.map(row)),'school-review-14');
+assert.equal(await verifyInstituteBridgeHistory(manifest.checkout.map(row)),'checkout-15');
+await assert.rejects(verifyInstituteBridgeHistory(manifest.checkout.map(row).map(x=>x.ordinal===15?{...x,digest:'x'.repeat(64)}:x)),{code:'SQL_STAGING_MIGRATION_DIGEST_MISMATCH'});
 const tampered=manifest.schoolReview.map(row);tampered[13].digest='0'.repeat(64);
 await assert.rejects(verifyInstituteBridgeHistory(tampered),{code:'SQL_STAGING_MIGRATION_DIGEST_MISMATCH'});
 
@@ -53,6 +57,11 @@ try{
  await db.query('INSERT INTO asan_app.runtime_migrations VALUES($1,$2,$3)',manifest.schoolReview.at(-1));
  await db.exec('SET ROLE asanrides_prod_app;');
  await assertSchoolReviewAcl(fixture);
+ const approvedOnly=createInstituteRegistrationReview({query:db.query.bind(db),connect:fixture.connect},
+  {otp:{issue(){throw Error('rehearsal never sends OTP');},consume(){throw Error('rehearsal never consumes OTP');}}});
+ await db.exec('BEGIN');
+ assert.equal(await approvedOnly.resolveVerifiedOwner('fixture:pending',db),null);
+ await db.exec('ROLLBACK');
  await db.exec('RESET ROLE; GRANT SELECT ON asan_app.institute_registration_requests TO asanrides_prod_app; SET ROLE asanrides_prod_app;');
  await assert.rejects(assertSchoolReviewAcl(fixture),{code:'SQL_SCHOOL_REVIEW_ACL_REQUIRED'});
  console.log('PASS default-off review and mail, fixture two-inbox delivery, exact migration ledger, true PostgreSQL scoped grants and overbroad-grant denial');

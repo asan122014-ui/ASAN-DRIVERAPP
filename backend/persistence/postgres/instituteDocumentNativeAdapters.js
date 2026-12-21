@@ -57,11 +57,12 @@ function verifiedUrl(raw,endpoint,bucket,key){
 // Pointer inequality prevents an accidental same-instance injection, not a
 // substitute for effective role verification.
 export function createInstituteDocumentNativeAdapters({
- documentPool,sharedPool,verifyInstituteClaims,idleMs,signGetObject,endpoint,bucket,canaryTenantId
+ documentPool,sharedPool,verifyInstituteClaims,idleMs,signGetObject,endpoint,bucket,tenantScope='canary',canaryTenantId
 }={}){
  if(typeof documentPool?.connect!=='function'||typeof sharedPool?.connect!=='function'||documentPool===sharedPool
     ||typeof verifyInstituteClaims!=='function'||idleMs!==SQL_IDLE_MS||typeof signGetObject!=='function'
-    ||!matches(endpointPattern,endpoint)||!matches(bucketPattern,bucket)||!matches(hexId,canaryTenantId))
+    ||!matches(endpointPattern,endpoint)||!matches(bucketPattern,bucket)
+    ||!(tenantScope==='canary'?matches(hexId,canaryTenantId):tenantScope==='managed-institutes'&&canaryTenantId===undefined))
   throw new TypeError('Verified dedicated Institute document composition is required.');
 
  async function claims(token,operation){
@@ -70,7 +71,7 @@ export function createInstituteDocumentNativeAdapters({
   try{d=await verifyInstituteClaims(token);}catch{throw auth();}
   if(d?.tokenType!=='institute'||!matches(hexId,d.id)||!matches(hexId,d.sid)||!matches(hexId,d.instituteId)
      ||!Number.isSafeInteger(d.sv)||d.sv<0||!Number.isSafeInteger(d.exp)||d.exp<1)throw auth();
-  if(d.instituteId!==canaryTenantId||!allowedRoles.has(d.role)||(operation!=='read'&&d.role!=='Institute Admin'))throw denied();
+  if((tenantScope==='canary'&&d.instituteId!==canaryTenantId)||!allowedRoles.has(d.role)||(operation!=='read'&&d.role!=='Institute Admin'))throw denied();
   return Object.freeze({tenantId:d.instituteId,role:d.role,bind:Object.freeze([d.id,d.instituteId,d.sid,d.sv,d.exp])});
  }
 
@@ -140,7 +141,7 @@ export function createInstituteDocumentNativeAdapters({
    let raw,timer;
    try{
     raw=await Promise.race([
-     signGetObject({endpoint,bucket,key,expiresIn:60,responseContentType:'image/jpeg',responseCacheControl:cacheControl}),
+     signGetObject({endpoint,bucket,key,tenantId:actor.tenantId,expiresIn:60,responseContentType:'image/jpeg',responseCacheControl:cacheControl}),
      new Promise((_,reject)=>{timer=setTimeout(()=>reject(unavailable()),1000);})
     ]);
    }catch{throw unavailable();}
@@ -152,5 +153,18 @@ export function createInstituteDocumentNativeAdapters({
    return Object.freeze({url});
   });
  }
- return Object.freeze({store:Object.freeze({reserve,claim,finalizeVerifiedUpload}),read,readOrigin:endpoint});
+
+ // This runs on the caller's existing shared enrollment transaction, not
+ // the dedicated upload pool: SQL row locks must survive through commit.
+ async function verifyEnrollment({client,token,tenantId,documents}={}){
+  if(typeof client?.query!=='function'||!matches(hexId,tenantId)||!documents||typeof documents!=='object')throw invalid();
+  const actor=await claims(token,'enrollment');
+  if(actor.tenantId!==tenantId)throw denied();
+  const {rows}=await client.query(
+   'SELECT asan_private_docs.verify_institute_driver_documents($1::text,$2::text,$3::text,$4::bigint,$5::bigint,$6::jsonb) AS verified',
+   [...actor.bind,JSON.stringify(documents)]);
+  if(rows?.length!==1)throw unavailable();
+  return rows[0].verified===true;
+ }
+ return Object.freeze({store:Object.freeze({reserve,claim,finalizeVerifiedUpload}),read,verifyEnrollment,readOrigin:endpoint});
 }
