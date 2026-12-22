@@ -59,8 +59,11 @@ export function createSchoolBookingsRouter(pool,{authenticate,routeEstimator,clo
   if(typeof routeEstimator!=='function')throw held('A verified road-distance adapter is required.');
   const controller=new AbortController();let timer;
   try{const route=await Promise.race([Promise.resolve().then(()=>routeEstimator(pickup,dropoff,{signal:controller.signal})),new Promise((_,reject)=>{timer=setTimeout(()=>{controller.abort();reject(held('Driving distance is unavailable.'));},providerTimeoutMs);})]);
-   if(!route||!Number.isFinite(Number(route.distanceKm))||Number(route.distanceKm)<=0||!Number.isFinite(Number(route.durationMinutes))||Number(route.durationMinutes)<0)throw held('Verified driving distance is unavailable.');
-   return {distanceKm:Number(route.distanceKm),durationMinutes:Number(route.durationMinutes),...(typeof route.distanceText==='string'?{distanceText:route.distanceText.slice(0,100)}:{}),...(typeof route.durationText==='string'?{durationText:route.durationText.slice(0,100)}:{})};
+   if(!route||!Number.isFinite(Number(route.distanceKm))||Number(route.distanceKm)<0.001||!Number.isFinite(Number(route.durationMinutes))||Number(route.durationMinutes)<=0)throw held('Verified driving distance is unavailable.');
+   // The installed Parent app requires integer meters as well as kilometers.
+   const distanceMeters=Math.round(Number(route.distanceKm)*1000);
+   if(!Number.isSafeInteger(distanceMeters)||distanceMeters<=0)throw held('Verified driving distance is unavailable.');
+   return {distanceMeters,distanceKm:Number(route.distanceKm),durationMinutes:Number(route.durationMinutes),...(typeof route.distanceText==='string'?{distanceText:route.distanceText.slice(0,100)}:{}),...(typeof route.durationText==='string'?{durationText:route.durationText.slice(0,100)}:{})};
   }catch{controller.abort();throw held('Accurate driving distance is temporarily unavailable.');}finally{clearTimeout(timer);}
  }
  async function calculate(body){

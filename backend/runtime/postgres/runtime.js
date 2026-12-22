@@ -11,6 +11,7 @@ import {attachPostgresFeatures} from '../../persistence/postgres/features.js';
 import {openNativePool,verifyNativeProductionDatabase,verifyNativeStagingDatabase} from './nativePool.js';
 import {assertParentNotificationWriteAcl} from './parentNotificationWriteAcl.js';
 import {assertParentFeedReadAcl} from './parentFeedReadAcl.js';
+import {assertCaptainScreenAcl} from '../../persistence/postgres/captainScreenReads.js';
 import {assertSchoolReviewAcl,createSchoolReviewSupervisor} from './schoolReviewStartup.js';
 import {mountStagingManagement} from './management.js';
 import {freshIdentityPresent} from './freshStageRuntime.js';
@@ -111,6 +112,7 @@ async function startConfiguredStaging(config,{openPool=openNativePool,verifyData
   if(parentNotificationReads)await assertParentFeedReadAcl(pool);
   const parentNotificationWrites=config.parentNotificationWrites===true;
   if(parentNotificationWrites){if(!parentNotificationReads)throw fail('SQL_PARENT_NOTIFICATION_WRITE_CONFIGURATION_INVALID');await assertParentNotificationWriteAcl(pool);}
+  if(config.purpose==='production'&&config.tracking?.productionEnabled===true)await assertCaptainScreenAcl(pool,{notificationWrites:parentNotificationWrites});
   const schoolOffers=config.purpose==='production'&&config.schoolOffers===true;
   if(schoolOffers){await assertSchoolOfferReleaseHistory(pool);await assertSchoolOfferReleaseAcl(pool);}
   const payments=config.purpose==='production'&&config.paymentMode==='live'?await preparePayments(pool,config.paymentEnv):null;

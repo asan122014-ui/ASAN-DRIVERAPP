@@ -1,3 +1,4 @@
+import {mountCaptainScreenReads} from './captainScreenReads.js';
 import {mountParentNotificationActions} from './parentNotificationActions.js';
 import {createDriverWorkspace,createCaptainDashboardRouter} from './driverWorkspace.js';
 import {attachSimpleRecords} from './simpleRecords.js';
@@ -51,6 +52,7 @@ export function attachPostgresFeatures(app,pool,options={}){
  const driverWorkspace=options.driverWorkspace?createDriverWorkspace(pool,{...options.driverWorkspace,driverAuth:auth?.driver,sessions:auth?.sessions}):null;
  if(driverWorkspace){app.use('/api/driver',driverWorkspace.driverRouter);app.use('/api/driver-request',driverWorkspace.requestRouter);}
  if(options.tracking?.productionEnabled===true)app.use('/api/driver',createCaptainDashboardRouter(pool,{driverAuth:auth?.driver,clock:options.tracking.clock}));
+ if(options.tracking?.productionEnabled===true)mountCaptainScreenReads(app,pool,{driverAuth:auth?.driver,clock:options.tracking.clock,notificationWrites:options.parentNotificationWrites===true});
  if(tracking)tracking.mount(app);
  if(options.parentNotificationReads===true){
   if(!auth||options.tracking?.productionEnabled!==true)throw new TypeError('Parent notification reads require production PostgreSQL authentication');
