@@ -55,7 +55,7 @@ const required=Object.keys({...reads,...writes}).flatMap(table=>
   (names?.split(' ')??[]).map(column=>({table,op,column}))));
 export async function assertSchoolOfferReleaseHistory(pool){
  const {rows}=await pool.query('SELECT name,ordinal,digest FROM asan_app.runtime_migrations ORDER BY ordinal');
- if(!['school-offers-16','institute-enrollment-documents-17'].includes(await verifyInstituteBridgeHistory(rows)))throw fault('SQL_SCHOOL_OFFERS_MIGRATION_REQUIRED');
+ if(!['school-offers-16','institute-enrollment-documents-17','website-enquiries-18'].includes(await verifyInstituteBridgeHistory(rows)))throw fault('SQL_SCHOOL_OFFERS_MIGRATION_REQUIRED');
 }
 export async function assertSchoolOfferReleaseAcl(pool){
  const {rows:[result]}=await pool.query(`WITH expected AS (

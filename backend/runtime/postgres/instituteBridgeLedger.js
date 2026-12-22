@@ -7,6 +7,7 @@ export const schoolReviewMigrationPin=Object.freeze({ordinal:14,name:'019-instit
 export const checkoutMigrationPin=Object.freeze({ordinal:15,name:'020-checkout-runtime-permissions',digest:'84bf8c4117d32345e60f69f04a92aaf1d07bd4a35dc0719721789d1972cc6127'});
 export const schoolOfferMigrationPin=Object.freeze({ordinal:16,name:'021-school-offer-runtime-permissions',digest:'17c38385e9d5b83d11fdee148d759d031e8cd81fa2e423c31ab22b1aff872739'});
 export const instituteEnrollmentDocumentMigrationPin=Object.freeze({ordinal:17,name:'022-institute-enrollment-document-verifier',digest:'0a1037245e7b4cc4d1294277e4fcfedf645bc97d1f7c4fb9cc2b7c94e59e307d'});
+export const websiteEnquiryMigrationPin=Object.freeze({ordinal:18,name:'023-website-enquiry-dedicated-queue',digest:'d959d9467e2a521fab82a4556f2af53df112f628cd506076c260014c48d12d74'});
 const fault=code=>Object.assign(new Error(code),{code});
 const inviteFlags=['ASAN_PRODUCTION_INSTITUTE_INVITATIONS','ASAN_PRODUCTION_INSTITUTE_STAFF_INVITATIONS'];
 export function assertInstituteBridgeFeatureOff(env,{reviewedRenderDocuments=false}={}){
@@ -32,8 +33,11 @@ export async function instituteBridgeManifest(){
  const verifierSql=(await readFile(new URL('../../persistence/postgres/migrations/'+instituteEnrollmentDocumentMigrationPin.name+'.sql',import.meta.url),'utf8')).replaceAll('\r\n','\n');
  if(sha(verifierSql)!==instituteEnrollmentDocumentMigrationPin.digest)throw fault('SQL_INSTITUTE_DOCUMENT_MIGRATION_SOURCE_PIN_MISMATCH');
  const instituteEnrollmentDocuments=[...schoolOffers,[instituteEnrollmentDocumentMigrationPin.ordinal,instituteEnrollmentDocumentMigrationPin.name,instituteEnrollmentDocumentMigrationPin.digest]];
- return Object.freeze({current:old.map(Object.freeze),successor:next.map(Object.freeze),schoolReview:schoolReview.map(Object.freeze),checkout:checkout.map(Object.freeze),schoolOffers:schoolOffers.map(Object.freeze),instituteEnrollmentDocuments:instituteEnrollmentDocuments.map(Object.freeze)});}
+ const websiteSql=(await readFile(new URL('../../persistence/postgres/migrations/'+websiteEnquiryMigrationPin.name+'.sql',import.meta.url),'utf8')).replaceAll('\r\n','\n');
+ if(sha(websiteSql)!==websiteEnquiryMigrationPin.digest)throw fault('SQL_WEBSITE_ENQUIRY_MIGRATION_SOURCE_PIN_MISMATCH');
+ const websiteEnquiries=[...instituteEnrollmentDocuments,[websiteEnquiryMigrationPin.ordinal,websiteEnquiryMigrationPin.name,websiteEnquiryMigrationPin.digest]];
+ return Object.freeze({websiteEnquiries:websiteEnquiries.map(Object.freeze),current:old.map(Object.freeze),successor:next.map(Object.freeze),schoolReview:schoolReview.map(Object.freeze),checkout:checkout.map(Object.freeze),schoolOffers:schoolOffers.map(Object.freeze),instituteEnrollmentDocuments:instituteEnrollmentDocuments.map(Object.freeze)});}
 export async function verifyInstituteBridgeHistory(rows){
- const m=await instituteBridgeManifest(); const exp=rows.length===12?m.current:rows.length===13?m.successor:rows.length===14?m.schoolReview:rows.length===15?m.checkout:rows.length===16?m.schoolOffers:rows.length===17?m.instituteEnrollmentDocuments:[];
+ const m=await instituteBridgeManifest(); const exp=rows.length===12?m.current:rows.length===13?m.successor:rows.length===14?m.schoolReview:rows.length===15?m.checkout:rows.length===16?m.schoolOffers:rows.length===17?m.instituteEnrollmentDocuments:rows.length===18?m.websiteEnquiries:[];
  if(!exp.length||rows.some((r,i)=>!r||!((Number.isSafeInteger(r.ordinal)&&r.ordinal===i+1)||r.ordinal===String(i+1))||r.name!==exp[i][1]||r.digest!==exp[i][2]))throw fault('SQL_STAGING_MIGRATION_DIGEST_MISMATCH');
- return rows.length===12?'current-12':rows.length===13?'successor-13':rows.length===14?'school-review-14':rows.length===15?'checkout-15':rows.length===16?'school-offers-16':'institute-enrollment-documents-17';}
+ return rows.length===12?'current-12':rows.length===13?'successor-13':rows.length===14?'school-review-14':rows.length===15?'checkout-15':rows.length===16?'school-offers-16':rows.length===17?'institute-enrollment-documents-17':'website-enquiries-18';}
