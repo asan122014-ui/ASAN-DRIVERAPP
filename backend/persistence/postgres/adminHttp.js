@@ -8,7 +8,7 @@ export async function captainAdminDetail(row,registration){
  for(const field of driverDocumentFields){
   const value=detail[field];
   if(typeof value!=='string'||!value.startsWith('r2://asan/drivers/'))continue;
-  try{const result=await registration.readDocument(row._id,field);detail[field]=result.url;}
+  try{const result=await registration.readDocument(String(row._id),field);detail[field]=result.url;}
   catch(error){if(error.status===404)delete detail[field];else throw error;}
  }
  return detail;

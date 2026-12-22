@@ -1,3 +1,4 @@
+import {randomBytes} from 'node:crypto';
 import Driver from '../../models/Driver.js';
 import {saveEntity} from './entities.js';
 import {createInstituteDeletion} from './instituteDeletion.js';
@@ -47,12 +48,16 @@ export function createAdminRecords(database,{deliverRejection=async row=>sendWeb
   if(!/^[a-f0-9]{24}$/i.test(id))throw problem('Invalid Driver ID',400);
   const client=await database.connect();try{
    await client.query('BEGIN');const actor=await guard(admin,client);
-   const row=(await client.query('SELECT * FROM asan_app.active_drivers WHERE "_id"=$1 FOR UPDATE',[id])).rows[0];if(!row)throw problem('Driver not found',404);
+   const row=(await client.query('SELECT * FROM asan_app.drivers WHERE "_id"=$1 AND "deletedAt" IS NULL AND "isActive"=true FOR UPDATE',[id])).rows[0];if(!row)throw problem('Driver not found',404);
    if(row.status==='approved'){await client.query('COMMIT');return {success:true,message:'Driver is already approved',data:driver(row)};}
    if(row.status!=='pending')throw problem('Driver is not awaiting approval',409);
    if((await client.query('SELECT 1 FROM asan_app.rejecteddrivers WHERE "originalDriverMongoId"=$1 AND active=true LIMIT 1',[id])).rowCount)throw problem('A driver rejection is already being processed.',409);
-   const updated=await saveEntity(client,'drivers',{...row,status:'approved',rejectionReason:null,approvedAt:new Date(),rejectedAt:null,reviewedBy:actor._id});
-   await saveEntity(client,'adminlogs',{adminId:actor._id,driverId:id,action:'DRIVER_APPROVED',message:`Driver ${row.name} approved`,metadata:{driverId:row.driverId,driverMongoId:id,previousStatus:row.status,newStatus:'approved'}});
+   // Approval changes only the review fields. Never upsert a full driver row or
+   // overwrite immutable KYC references just to change its review status.
+   const at=new Date();
+   const updated=(await client.query("UPDATE asan_app.drivers SET status='approved', \"rejectionReason\"=NULL, \"approvedAt\"=$2, \"rejectedAt\"=NULL, \"reviewedBy\"=$3, \"updatedAt\"=$2 WHERE \"_id\"=$1 AND status='pending' AND \"deletedAt\" IS NULL AND \"isActive\"=true RETURNING *",[id,at,actor._id])).rows[0];
+   if(!updated)throw problem('The driver review state changed. Retry.',409);
+   await client.query('INSERT INTO asan_app.adminlogs ("_id","adminId","driverId",action,message,metadata,"createdAt","updatedAt") VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7,$7)',[randomBytes(12).toString('hex'),actor._id,id,'DRIVER_APPROVED','Driver approved',JSON.stringify({driverId:row.driverId,driverMongoId:id,previousStatus:row.status,newStatus:'approved'}),at]);
    await client.query('COMMIT');return {success:true,message:'Driver approved successfully',data:driver(updated)};
   }catch(error){await client.query('ROLLBACK');throw error;}finally{client.release();}
  }

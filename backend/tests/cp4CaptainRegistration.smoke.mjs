@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {captainAdminDetail} from '../persistence/postgres/adminHttp.js';
+import {createAdminRecords} from '../persistence/postgres/adminRecords.js';
 import {pathToFileURL} from 'node:url';
 import {productionMigrationManifest} from '../runtime/postgres/manifest.js';
 import {createPostgresOtp} from '../persistence/postgres/authOtp.js';
@@ -49,10 +50,32 @@ try{
  assert.equal(row.status,'pending');assert.equal(row.accountSource,'individual');
   assert.equal((await auth.registration.readDocument(result.data._id,'licenseFront')).url,'https://fixture.invalid/short-lived');
  const raw=(await db.query('SELECT * FROM asan_app.drivers WHERE "_id"=$1',[result.data._id])).rows[0];
- const detail=await captainAdminDetail(raw,auth.registration);
+ await db.exec('RESET ROLE');
+ const adminId='a'.repeat(24);
+ await db.query('INSERT INTO asan_app.admins ("_id",email,password,role) VALUES ($1,$2,$3,$4)',[adminId,'reviewer@example.invalid','fictional-only','superadmin']);
+ await db.exec('GRANT SELECT ON asan_app.active_drivers,asan_app.admins TO asanrides_prod_app; GRANT UPDATE ("sessionVersion") ON asan_app.admins TO asanrides_prod_app; GRANT UPDATE (status,"rejectionReason","approvedAt","rejectedAt","reviewedBy","updatedAt") ON asan_app.drivers TO asanrides_prod_app;');
+ await db.exec('SET ROLE asanrides_prod_app');
+ const repo=createAdminRecords(pool,{deliverRejection:async()=>{throw Error('no real email');}});
+ const actor={_id:adminId,sessionVersion:0};
+ const adminRow=await repo.byId(actor,result.data._id);
+ const detail=await captainAdminDetail(adminRow,auth.registration);
+ for(const field of driverDocumentFields)assert.equal(detail[field],'https://fixture.invalid/short-lived');
+ await assert.rejects(repo.approve({_id:'b'.repeat(24),sessionVersion:0},result.data._id));
+ // An audit write failure must roll back the review decision.
+ await assert.rejects(repo.approve(actor,result.data._id),e=>e.code==='42501');
+ assert.equal((await db.query('SELECT status FROM asan_app.drivers WHERE "_id"=$1',[result.data._id])).rows[0].status,'pending');
+ await db.exec('RESET ROLE');
+ await db.exec('GRANT INSERT ("_id","adminId","driverId",action,message,metadata,"createdAt","updatedAt") ON asan_app.adminlogs TO asanrides_prod_app;');
+ await db.exec('SET ROLE asanrides_prod_app');
+ assert.equal((await repo.approve(actor,result.data._id)).data.status,'approved');
+ assert.equal((await repo.approve(actor,result.data._id)).message,'Driver is already approved');
+ assert.equal((await db.query('SELECT "licenseFront" FROM asan_app.drivers WHERE "_id"=$1',[result.data._id])).rows[0].licenseFront,raw.licenseFront);
+ await db.exec('RESET ROLE');
+ assert.equal((await db.query("SELECT count(*)::int AS n FROM asan_app.adminlogs WHERE action='DRIVER_APPROVED' AND \"driverId\"=$1",[result.data._id])).rows[0].n,1);
+ await db.exec('SET ROLE asanrides_prod_app');
  assert.equal(detail.licenseFront,'https://fixture.invalid/short-lived');assert.equal(raw.licenseFront.startsWith('r2://'),true);
  assert.equal((await captainAdminDetail({...raw,accountSource:'institute'},auth.registration)).licenseFront,raw.licenseFront);
  await assert.rejects(auth.registration.readDocument('f'.repeat(24),'licenseFront'));
  await assert.rejects(auth.sendRegisterOtp(body));assert.equal(uploads.length,8);
- console.log('PASS fictional SQL OTP-first registration, eight private/profile assets, pending account, protected lookup, duplicate rejection and fail-closed ACL');
+ console.log('PASS fictional SQL OTP-first registration, eight private/profile assets, pending account, protected Admin document lookup, atomic approval, duplicate approval and fail-closed ACL');
 }finally{await db.close();}
