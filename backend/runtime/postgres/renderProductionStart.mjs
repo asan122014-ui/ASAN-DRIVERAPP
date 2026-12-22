@@ -1,4 +1,5 @@
 import {pathToFileURL} from 'node:url';
+import {captainRegistrationStorageFromEnvironment} from '../../services/captainRegistrationStorage.js';
 import {renderProductionDatabase} from './renderProductionReadback.mjs';
 import {openRenderProductionRelay} from './renderProductionRelay.mjs';
 import {startProductionPostgres} from './runtime.js';
@@ -61,11 +62,14 @@ export function renderProductionConfig(env=process.env){
  const email=createStagingEmailAdapter({apiKey:emailApiKey,from:sender});
  const schoolReview=planSchoolReview(env,{email,from:sender});
  const websiteEnquiries=planWebsiteEnquiries(env,{origins,send:(message,id,{signal}={})=>sendWebsiteEnquiryEmail(message,id,{apiKey:emailApiKey,signal})});
+ const captainRegistration=env.ASAN_PRODUCTION_CAPTAIN_REGISTRATION??'disabled';
+ if(!['enabled','disabled'].includes(captainRegistration))throw fault('SQL_CAPTAIN_REGISTRATION_CONFIGURATION_INVALID');
+ const registrationStorage=captainRegistration==='enabled'?captainRegistrationStorageFromEnvironment(env):undefined;
  const estimateRoute=createParentRouteEstimator({apiKey:required(env,'ASAN_PRODUCTION_MAPS_API_KEY')});
  return {
   purpose:'production',deploymentTarget:'render',host:'0.0.0.0',port:Number(env.PORT),origins,database,paymentEnv:env,parentNotificationReads:true,parentNotificationWrites:parentNotificationWriteMode(env),schoolReview,websiteEnquiries,
   auth:{sessions:{secret:session},otp:{secret:otp,deliver:email.deliverOtp},
-   parent:{securityEmailFrom:sender,accountActions:{estimateRoute}},driver:{rejectionSecret:rejection},...(schoolReview.enabled?{staff:{registrationReview:true}}:productionInstituteInviteOptions(env,{email,from:sender,origins}))},
+   parent:{securityEmailFrom:sender,accountActions:{estimateRoute}},driver:{rejectionSecret:rejection,...(registrationStorage?{registrationStorage}:{})},...(schoolReview.enabled?{staff:{registrationReview:true}}:productionInstituteInviteOptions(env,{email,from:sender,origins}))},
   tracking:{productionEnabled:true,photoStorage:postgresTripPhotoStorageFromEnvironment(env)},
   financeRouting:{
    school:async(pickup,drop,{signal}={})=>{const value=await estimateRoute({pickup,drop,signal});return {distanceKm:value.routeDistance,durationMinutes:value.estimatedDuration};},

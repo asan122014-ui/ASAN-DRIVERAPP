@@ -1,0 +1,58 @@
+import assert from 'node:assert/strict';
+import {readFile} from 'node:fs/promises';
+import {captainAdminDetail} from '../persistence/postgres/adminHttp.js';
+import {pathToFileURL} from 'node:url';
+import {productionMigrationManifest} from '../runtime/postgres/manifest.js';
+import {createPostgresOtp} from '../persistence/postgres/authOtp.js';
+import {createPostgresAuthSessions} from '../persistence/postgres/authSessionsCore.js';
+import {createPostgresDriverAuth} from '../persistence/postgres/driverAuth.js';
+import {driverDocumentFields} from '../persistence/postgres/driverRegistration.js';
+import {assertCaptainRegistrationAcl} from '../runtime/postgres/captainRegistrationStartup.js';
+const {PGlite}=await import(pathToFileURL(process.env.ASAN_REHEARSAL_PGLITE).href);
+const db=new PGlite();
+const pool={query:(...args)=>db.query(...args),connect:async()=>({query:(...args)=>db.query(...args),release(){}})};
+const codeBox=new Map(),uploads=[];
+const storage={
+ reserve:({assetId,field})=>field==='profilePhoto'?'cld-profile://asan/profiles/'+assetId:'r2://asan/drivers/'+assetId+'.jpg',
+ async upload({reference,field}){uploads.push(reference);return{reference,accepted:true,...(field==='profilePhoto'?{url:'https://res.cloudinary.com/fixture/image/upload/fictional.jpg',publicId:reference.slice(14)}:{})};},
+ async remove(){throw Error('No real external storage');},
+ async read(){return 'https://fixture.invalid/short-lived';}
+};
+try{
+ await db.exec('CREATE ROLE asanrides_prod_app NOLOGIN;');
+ for(const m of await productionMigrationManifest())await db.exec(m.sql);
+ await assertCaptainRegistrationAcl(pool);
+ await db.exec('SET ROLE asanrides_prod_app');
+ await assert.rejects(assertCaptainRegistrationAcl(pool),e=>e.code==='SQL_CAPTAIN_REGISTRATION_ACL_REQUIRED'||e.code==='42501');
+ await db.exec('RESET ROLE');
+ // Fixture-only baseline models the existing login permissions, not new production grants.
+ await db.exec('GRANT USAGE ON SCHEMA asan_app TO asanrides_prod_app; GRANT SELECT ON asan_app.drivers, asan_app.rejecteddrivers TO asanrides_prod_app; GRANT UPDATE ("sessionVersion") ON asan_app.drivers TO asanrides_prod_app; GRANT SELECT,INSERT,UPDATE ON asan_app.auth_otp_limits,asan_app.auth_otp_challenges,asan_app.authsessions TO asanrides_prod_app;');
+ await db.exec(await readFile(new URL('../runtime/postgres/captainRegistrationAcl.review.sql',import.meta.url),'utf8'));
+ await db.exec('GRANT EXECUTE ON FUNCTION asan_app.geo_point(jsonb) TO asanrides_prod_app;');
+ await db.exec('GRANT INSERT ("_id",collection,entity,operation,"recordId",details,"changedFields","occurredAt") ON asan_app.admin_activity_events TO asanrides_prod_app;');
+ await db.exec('SET ROLE asanrides_prod_app');
+ await assertCaptainRegistrationAcl(pool);
+ const access=await db.query("SELECT has_table_privilege(current_user,'asan_app.driver_registration_attempts','DELETE,TRUNCATE') AS destructive,has_table_privilege(current_user,'asan_app.drivers','INSERT') AS broad");
+ assert.equal(access.rows[0].destructive,false);assert.equal(access.rows[0].broad,false);
+ const otp=createPostgresOtp(pool,{secret:Buffer.alloc(32,41),deliver:async m=>{assert.ok(m.email.endsWith('@example.invalid'));codeBox.set(m.email,m.code);return{accepted:true,id:'fixture'};}});
+ const sessions=createPostgresAuthSessions(pool,{secret:Buffer.alloc(32,42)});
+ const auth=createPostgresDriverAuth(pool,{otp,sessions,registrationStorage:storage});
+ const body={name:'Fictional Captain',email:'captain@example.invalid',phone:'9876543210',address:'Fictional location',vehicleNumber:'TS09AB1234',vehicleType:'auto',vehicleModel:'Fixture',licenseNumber:'TS0920200012345',longitude:0,latitude:0};
+ const files=()=>Object.fromEntries([...driverDocumentFields,'profilePhoto'].map(f=>[f,[{buffer:Buffer.from('fictional image only'),mimetype:'image/jpeg'}]]));
+ const challenge=await auth.sendRegisterOtp(body);assert.ok(challenge.challengeId);
+ const otpCode=codeBox.get(body.email);
+ await assert.rejects(auth.registration.register({...body,challengeId:challenge.challengeId,otp:otpCode==='000000'?'000001':'000000'},files()));
+ assert.equal(uploads.length,0);
+ const result=await auth.registration.register({...body,challengeId:challenge.challengeId,otp:otpCode},files());
+ assert.equal(result.status,'pending');assert.equal(uploads.length,8);
+ const row=(await db.query('SELECT status,"accountSource" FROM asan_app.drivers WHERE "_id"=$1',[result.data._id])).rows[0];
+ assert.equal(row.status,'pending');assert.equal(row.accountSource,'individual');
+  assert.equal((await auth.registration.readDocument(result.data._id,'licenseFront')).url,'https://fixture.invalid/short-lived');
+ const raw=(await db.query('SELECT * FROM asan_app.drivers WHERE "_id"=$1',[result.data._id])).rows[0];
+ const detail=await captainAdminDetail(raw,auth.registration);
+ assert.equal(detail.licenseFront,'https://fixture.invalid/short-lived');assert.equal(raw.licenseFront.startsWith('r2://'),true);
+ assert.equal((await captainAdminDetail({...raw,accountSource:'institute'},auth.registration)).licenseFront,raw.licenseFront);
+ await assert.rejects(auth.registration.readDocument('f'.repeat(24),'licenseFront'));
+ await assert.rejects(auth.sendRegisterOtp(body));assert.equal(uploads.length,8);
+ console.log('PASS fictional SQL OTP-first registration, eight private/profile assets, pending account, protected lookup, duplicate rejection and fail-closed ACL');
+}finally{await db.close();}

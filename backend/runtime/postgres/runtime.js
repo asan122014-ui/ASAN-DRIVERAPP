@@ -1,5 +1,6 @@
 import {schoolOfferReleaseMode, isSchoolOfferReleasePath, assertSchoolOfferReleaseAcl, assertSchoolOfferReleaseHistory, createSchoolOfferExpiry, mountSchoolOfferRelease} from './schoolOfferRelease.js';
 import {createPaymentSupervisor} from './paymentSupervisor.js';
+import {assertCaptainRegistrationAcl,createCaptainRegistrationCleanup} from './captainRegistrationStartup.js';
 import {createPaymentWebhookRouter} from '../../persistence/postgres/paymentWebhookInbox.js';
 import {createPaymentRecovery} from '../../persistence/postgres/paymentRecovery.js';
 import express from 'express';
@@ -69,11 +70,12 @@ export async function startProductionPostgres(input,deps={}){
 
 async function startConfiguredStaging(config,{openPool=openNativePool,verifyDatabase=verifyNativeStagingDatabase,
  attachFeatures=attachPostgresFeatures,createHttpServer=createServer,preparePayments=prepareLivePaymentStartup,prepareInstituteEnrollmentDocuments}={}){
- let supervisor,websiteEnquiryWorker,schoolReviewWorker,schoolOfferExpiry,pool,server,bundle,io,trackingSockets,documentService,closePromise,ready=false;
+ let supervisor,captainRegistrationCleanup,websiteEnquiryWorker,schoolReviewWorker,schoolOfferExpiry,pool,server,bundle,io,trackingSockets,documentService,closePromise,ready=false;
  function close(){
   if(closePromise)return closePromise;
   closePromise=(async()=>{ready=false;
   const drained=supervisor?.stop();
+  const drainedCaptainRegistration=captainRegistrationCleanup?.stop();
   const drainedSchoolReview=schoolReviewWorker?.stop();
   const drainedWebsiteEnquiry=websiteEnquiryWorker?.stop();
   await trackingSockets?.stop();
@@ -82,6 +84,7 @@ async function startConfiguredStaging(config,{openPool=openNativePool,verifyData
   await drained;
   await drainedSchoolReview;
   await drainedWebsiteEnquiry;
+  await drainedCaptainRegistration;
   await schoolOfferExpiry?.stop();
   if(bundle?.workers)await bundle.workers.stop();
   try{await documentService?.close();}
@@ -91,6 +94,7 @@ async function startConfiguredStaging(config,{openPool=openNativePool,verifyData
  try{
   pool=await openPool(config.database);
   await verifyDatabase(pool,config.database);
+  if(config.purpose==='production'&&config.auth?.driver?.registrationStorage)await assertCaptainRegistrationAcl(pool);
   const schoolReview=config.schoolReview;
   if(schoolReview?.enabled===true){
    if(config.purpose!=='production'||config.auth?.staff?.registrationReview!==true)throw fail('SQL_SCHOOL_REVIEW_CONFIGURATION_INVALID');
@@ -188,6 +192,10 @@ async function startConfiguredStaging(config,{openPool=openNativePool,verifyData
   }
   bundle=attachFeatures(app,pool,{auth,workers:config.workers,tracking,finance,parentNotificationReads,parentNotificationWrites});
   if(!bundle.auth)throw fail('SQL_AUTHENTICATION_CONFIGURATION_REQUIRED');
+  if(config.purpose==='production'&&config.auth?.driver?.registrationStorage){
+   if(!bundle.auth.driver.registration)throw fail('SQL_CAPTAIN_REGISTRATION_CONFIGURATION_INVALID');
+   captainRegistrationCleanup=createCaptainRegistrationCleanup(bundle.auth.driver.registration);
+  }
   if(schoolOffers){
    mountSchoolOfferRelease(app,pool,bundle.auth);
    schoolOfferExpiry=createSchoolOfferExpiry(pool,bundle.auth);
@@ -215,6 +223,7 @@ async function startConfiguredStaging(config,{openPool=openNativePool,verifyData
   }
   await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(config.port,config.host,()=>{server.off('error',reject);resolve();});});
   supervisor?.start();
+  captainRegistrationCleanup?.start();
   schoolReviewWorker?.start();
   websiteEnquiryWorker?.start();
   schoolOfferExpiry?.start();

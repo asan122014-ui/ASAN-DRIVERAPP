@@ -13,7 +13,7 @@ export function mountStagingManagement(app,bundle,{instituteDocuments={}}={}){
   if(!bundle.auth.driver.registration)throw Object.assign(new Error('Protected registration storage is unavailable.'),{status:503});
   return bundle.auth.driver.registration.readDocument(req.params.id,req.params.field);
  }));
- for(const [path,operation] of [['/dashboard','dashboard'],['/analytics','analytics'],['/drivers','drivers'],['/drivers/:id','byId'],['/logs','logs']])admin.get(path,(req,res)=>postgresAdminOperation(req,res,operation));
+ for(const [path,operation] of [['/dashboard','dashboard'],['/analytics','analytics'],['/drivers','drivers'],['/drivers/:id','byId'],['/logs','logs']])admin.get(path,(req,res)=>postgresAdminOperation(req,res,operation,{registration:bundle.auth.driver.registration}));
  admin.put('/drivers/:id/approve',(req,res)=>postgresAdminOperation(req,res,'approve'));
  admin.put('/drivers/:id/reject',(req,res)=>postgresAdminOperation(req,res,'reject'));
  app.use('/api/admin',admin);
