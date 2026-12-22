@@ -1,4 +1,5 @@
 import express from 'express';
+import {hasLifetimeParentCoupon,validParentCoupon} from '../../services/parentPaymentCoupon.js';
 import {createHash,randomBytes} from 'node:crypto';
 
 // Opt-in Institute fixed-fee checkout only. No SDK, environment loading, network,
@@ -191,6 +192,30 @@ export function createInstituteInvoiceCheckoutRouter(pool,{sessions,gateway,keyI
   }
   return inspect(token,invoiceId,intent,checkout??{});
  }
+ async function coupon(token,invoiceId,body){
+  return owned(token,invoiceId,async(c,{actor,invoice,driver,intent})=>{
+   if(!hasLifetimeParentCoupon(actor)||typeof body?.code!=='string'||body.code.length>64||!validParentCoupon(actor,body.code,now()))
+    throw issue('Coupon is invalid or unavailable for this account.',403,'INVOICE_COUPON_NOT_ALLOWED');
+   const providerHistory=invoice.razorpayOrderId||invoice.razorpayPaymentId||invoice.razorpaySignature||invoice.razorpayOrderLockToken||invoice.razorpayOrderLockExpiresAt;
+   if(invoice.couponAppliedAt&&paid(invoice)&&invoice.paymentMethod==='Coupon'&&Number(invoice.totalAmount)===0&&Number(invoice.baseAmount)===0&&Number(invoice.waivedAmount)>0&&!intent&&!providerHistory)
+    return {waived:true,invoice:publicInvoice(invoice)};
+   if(intent||providerHistory||!['Pending','Overdue'].includes(invoice.status)||invoice.paymentMethod||invoice.paymentStatus!=='Pending')
+    throw issue('An existing payment must be resolved before using the coupon.',409,'INVOICE_COUPON_PAYMENT_EXISTS');
+   payable(invoice,null);
+   // No waiver may modify an already existing payout, including an unpaid one.
+   if((await c.query('SELECT "_id" FROM asan_app.driverpayouts WHERE "invoiceId"=$1 LIMIT 1',[invoiceId])).rows.length)
+    throw issue('Existing payout history needs review.',409,'INVOICE_COUPON_PAYOUT_EXISTS');
+   const date=now();
+   const updated=(await c.query('SELECT * FROM asan_app.apply_parent_institute_invoice_waiver($1,$2,$3,$4)',[invoiceId,actor._id,body.code.trim(),date])).rows[0];
+   if(!updated)throw issue('Invoice changed. Please try again.');
+   for(const [kind,recipient] of [['parent',invoice.parentId],['driver',driver.driverId]]){
+    const noticeId=hash(['invoice-waived-notice',invoiceId,kind]).slice(0,24);
+    await c.query('INSERT INTO asan_app.notifications ("_id",parent,driver,child,"recipientType","notificationKey",title,message,type,meta,"createdAt","updatedAt") VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb,$11,$11)',
+     [noticeId,kind==='parent'?recipient:null,kind==='driver'?recipient:null,invoice.childId,kind,'INSTITUTE_INVOICE_COUPON_APPLIED','Invoice waived','The invoice was waived. No payment was collected.','general',JSON.stringify({invoiceId,instituteId:invoice.instituteId}),date]);
+   }
+   return {waived:true,invoice:publicInvoice(updated)};
+  });
+ }
  async function budget(token,invoiceId){
   if(typeof invoiceId!=='string'||!ID.test(invoiceId))throw issue('Invalid invoice ID.',400,'INVOICE_ID_INVALID');
   const actor=await sessions.verifyAccess(token,{kind:'parent'}),date=now(),slot=Math.floor(+date/900000);
@@ -214,8 +239,8 @@ export function createInstituteInvoiceCheckoutRouter(pool,{sessions,gateway,keyI
    return res.status(status).json({success:false,code,message:status<500||code.startsWith('INVOICE_')&&code!=='INVOICE_CHECKOUT_UNAVAILABLE'?error.message:'Invoice payment temporarily unavailable.'});
   }
  };
- router.post('/:id/payment/order',handler(order));
+ router.post('/:id/payment/coupon',handler(coupon));router.post('/:id/payment/order',handler(order));
  router.post('/:id/payment/verify',handler(verify));
- Object.defineProperty(router,'invoiceCheckoutService',{value:Object.freeze({order,verify})});
+ Object.defineProperty(router,'invoiceCheckoutService',{value:Object.freeze({order,verify,coupon})});
  return router;
 }

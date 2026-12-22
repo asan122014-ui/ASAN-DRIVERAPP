@@ -12,22 +12,23 @@ function idsFor(booking) {
  return [...ids].sort();
 }
 
-async function queueNotice(client,{booking,kind,recipient,now,availableTokens}) {
- const id=key('booking-paid',booking._id,kind);
- const title=kind==='parent'?'Payment received':'Parent payment confirmed';
- const message=kind==='parent'?'Your monthly ride service is now active.':'The monthly ride service is active. Open your app for the booking details.';
+export async function queueBookingNotice(client,{booking,kind,recipient,now,availableTokens,waived=false}) {
+ const id=key(waived?'booking-waived':'booking-paid',booking._id,kind);
+ const title=waived?(kind==='parent'?'Coupon applied':'Ride service activated'):(kind==='parent'?'Payment received':'Parent payment confirmed');
+ const message=waived?'The monthly ride service is active. No payment was collected.':kind==='parent'?'Your monthly ride service is now active.':'The monthly ride service is active. Open your app for the booking details.';
+ const notificationKey=waived?'BOOKING_COUPON_APPLIED':'BOOKING_PAID',type=waived?'general':'payment_received';
  const meta={bookingId:booking._id};
  await client.query(
   `INSERT INTO asan_app.notifications ("_id",parent,driver,"recipientType","notificationKey",title,message,type,meta,"createdAt","updatedAt")
-    VALUES ($1,$2,$3,$4,'BOOKING_PAID',$5,$6,'payment_received',$7::jsonb,$8,$8)`,
-  [id,kind==='parent'?recipient:null,kind==='driver'?recipient:null,kind,title,message,JSON.stringify(meta),now]);
+    VALUES ($1,$2,$3,$4,$9,$5,$6,$10,$7::jsonb,$8,$8)`,
+  [id,kind==='parent'?recipient:null,kind==='driver'?recipient:null,kind,title,message,JSON.stringify(meta),now,notificationKey,type]);
  const tokens=[...new Set((Array.isArray(availableTokens)?availableTokens:[]).filter(t=>typeof t==='string'&&t.trim()&&t.length<=8192))];
  for(let offset=0;offset<tokens.length;offset+=500){
-  const data={...meta,notificationId:id,notificationKey:'BOOKING_PAID',type:'payment_received',recipientType:kind};
+  const data={...meta,notificationId:id,notificationKey,type,recipientType:kind};
   await client.query(
    `INSERT INTO asan_app.pushdeliveries ("_id","recipientType",tokens,notification,data,"availableAt","expiresAt","createdAt","updatedAt")
      VALUES ($1,$2,$3::jsonb,$4::jsonb,$5::jsonb,$6,$7,$6,$6)`,
-   [key('booking-paid-push',id,offset),kind,JSON.stringify(tokens.slice(offset,offset+500)),JSON.stringify({title:'ASAN Rides',body:'You have a ride or account update. Open ASAN Rides to view it.'}),JSON.stringify(data),now,new Date(+now+86400000)]);
+   [key(waived?'booking-waived-push':'booking-paid-push',id,offset),kind,JSON.stringify(tokens.slice(offset,offset+500)),JSON.stringify({title:'ASAN Rides',body:'You have a ride or account update. Open ASAN Rides to view it.'}),JSON.stringify(data),now,new Date(+now+86400000)]);
  }
 }
 
@@ -83,8 +84,8 @@ export function createBookingActivation({ensureBookingPayouts,restrictedCheckout
     [driver.driverId,JSON.stringify(driverIds),now,parent._id]);
   const payouts=await ensureBookingPayouts(client,booking._id);
   if(payouts?.ids?.length!==2)throw held('BOOKING_PAYOUT_REVIEW');
-  await queueNotice(client,{booking,kind:'parent',recipient:parent._id,now,availableTokens:parent.fcmTokens});
-  await queueNotice(client,{booking,kind:'driver',recipient:driver.driverId,now,availableTokens:driver.fcmTokens});
+  await queueBookingNotice(client,{booking,kind:'parent',recipient:parent._id,now,availableTokens:parent.fcmTokens});
+  await queueBookingNotice(client,{booking,kind:'driver',recipient:driver.driverId,now,availableTokens:driver.fcmTokens});
   return {bookingId:booking._id,status:'active',serviceEndsAt:ends};
  };
 }
