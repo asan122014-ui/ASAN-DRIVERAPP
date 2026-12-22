@@ -23,6 +23,14 @@ export function mountPostgresAuthRoutes(app, {
  const layers=path=>ingress?[ingress(path)]:[];
  const noStore=(_req,res,next)=>{res.set('Cache-Control','no-store');next();};
  for (const [path, router] of mounts) app.use(path, noStore, ...layers(path), router, held);
+ // Older Parent web/native builds use the plural child-list URL. Route only
+ // this GET to the existing owner-checked child router; do not alias writes
+ // or other children routes (including the Captain route).
+ if(parentChildRouter)app.use('/api/children',(req,res,next)=>{
+  if(req.method!=='GET'||!/^\/parent\/[^/]+\/?$/.test(req.path))return next();
+  res.set('Cache-Control','private, no-store');
+  return parentChildRouter(req,res,next);
+ });
  app.use('/api/institute/auth', noStore);
  app.use('/api/institute', ...layers('/api/institute'), instituteRouter);
  app.use('/api/institute/auth', held);
