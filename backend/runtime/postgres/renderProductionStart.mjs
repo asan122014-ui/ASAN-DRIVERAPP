@@ -10,7 +10,7 @@ import {postgresTripPhotoStorageFromEnvironment} from '../../services/postgresTr
 import {createRenderInstituteDocumentsPlan} from './renderInstituteDocuments.js';
 import {assertInstituteBridgeFeatureOff} from './instituteBridgeLedger.js';
 import {parentNotificationWriteMode} from './parentNotificationWriteAcl.js';
-import {schoolOfferReleaseMode} from './schoolOfferRelease.js';
+import {schoolOfferReleaseMode,directSchoolOfferReleaseMode} from './schoolOfferRelease.js';
 import {planSchoolReview} from './schoolReviewStartup.js';
 import {planWebsiteEnquiries} from './websiteEnquiries.js';
 import {sendWebsiteEnquiryEmail} from '../../services/websiteEnquiryEmail.js';
@@ -46,7 +46,7 @@ export function renderProductionConfig(env=process.env){
    !/^srv-[a-z0-9]+(?:-[a-z0-9]+)*$/.test(env.ASAN_PRODUCTION_RENDER_SERVICE_ID??'')||env.RENDER_SERVICE_ID!==env.ASAN_PRODUCTION_RENDER_SERVICE_ID||env.RENDER_EXTERNAL_URL!==apiOrigin)throw fault('SQL_RENDER_RELEASE_WRONG_SERVICE');
  assertInstituteBridgeFeatureOff(env,{reviewedRenderDocuments:true});
  if(env.ASAN_POSTGRES_CUTOVER!=='enabled')throw fault('SQL_PRODUCTION_CUTOVER_HELD');
- schoolOfferReleaseMode(env); // Assignment is available independently of checkout.
+ schoolOfferReleaseMode(env); directSchoolOfferReleaseMode(env); // Assignment is available independently of checkout.
  if(productionPaymentMode(env)!=='disabled')throw fault('SQL_CP4_LIVE_PAYMENTS_HELD');
  if(!/^[0-9]{1,5}$/.test(env.PORT??'')||Number(env.PORT)<1||Number(env.PORT)>65535||
     env.ASAN_PRODUCTION_TRANSPORT!=='mtls-relay'||env.ASAN_PRODUCTION_DATABASE!=='asanrides_prod'||

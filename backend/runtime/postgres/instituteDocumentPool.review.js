@@ -67,7 +67,7 @@ export async function prepareDedicatedInstituteDocumentPool(input){
  try{
   await source.query('BEGIN READ ONLY');
   const {rows}=await source.query('SELECT name,ordinal,digest FROM asan_app.runtime_migrations ORDER BY ordinal');
-  if(!['institute-enrollment-documents-17','website-enquiries-18'].includes(await verifyInstituteBridgeHistory(rows)))throw fault('SQL_INSTITUTE_DOCUMENT_LEDGER_REQUIRED');
+  if(!['institute-enrollment-documents-17','website-enquiries-18','direct-school-offers-19'].includes(await verifyInstituteBridgeHistory(rows)))throw fault('SQL_INSTITUTE_DOCUMENT_LEDGER_REQUIRED');
   const acl=(await source.query(instituteDriverDocumentAclSql())).rows[0];
   const raw=(await source.query(enrollmentNoRawSql)).rows[0];
   if(acl?.signature_ready!==true||raw?.no_raw!==true)throw fault('SQL_INSTITUTE_ENROLLMENT_DOCUMENT_ACL_REQUIRED');

@@ -1,4 +1,4 @@
-import {schoolOfferReleaseMode, isSchoolOfferReleasePath, assertSchoolOfferReleaseAcl, assertSchoolOfferReleaseHistory, createSchoolOfferExpiry, mountSchoolOfferRelease} from './schoolOfferRelease.js';
+import {schoolOfferReleaseMode, directSchoolOfferReleaseMode, isSchoolOfferReleasePath, assertSchoolOfferReleaseAcl, assertDirectCreationAcl, assertSchoolOfferReleaseHistory, createSchoolOfferExpiry, mountSchoolOfferRelease} from './schoolOfferRelease.js';
 import {createPaymentSupervisor} from './paymentSupervisor.js';
 import {assertCaptainRegistrationAcl,createCaptainRegistrationCleanup} from './captainRegistrationStartup.js';
 import {createPaymentWebhookRouter} from '../../persistence/postgres/paymentWebhookInbox.js';
@@ -48,7 +48,7 @@ export async function startProductionPostgres(input,deps={}){
  // listener. This runtime mounts live checkout and starts reconciliation.
  if(process.env.ASAN_POSTGRES_CUTOVER!=='enabled')throw fail('SQL_PRODUCTION_CUTOVER_HELD');
  const paymentMode=productionPaymentMode(input?.paymentEnv);
- const schoolOffers=schoolOfferReleaseMode(input?.paymentEnv);
+ const schoolOffers=schoolOfferReleaseMode(input?.paymentEnv); const directSchoolOffers=directSchoolOfferReleaseMode(input?.paymentEnv);
  // Offers can assign a Captain while checkout and reconciliation remain disabled.
  const origins=new Set(input?.origins??[]);
  const expectedDatabase=input?.database?.expectedDatabase;
@@ -66,7 +66,7 @@ export async function startProductionPostgres(input,deps={}){
  const tracking=input.tracking;
  if(tracking?.productionEnabled!==true||tracking.testOnly===true||
     ['read','upload','remove'].some(key=>typeof tracking.photoStorage?.[key]!=='function'))throw fail('SQL_PRODUCTION_TRACKING_CONFIGURATION_REQUIRED');
- return startConfiguredStaging({...input,origins,tracking,paymentMode,schoolOffers},{...deps,verifyDatabase:deps.verifyDatabase??verifyNativeProductionDatabase});
+ return startConfiguredStaging({...input,origins,tracking,paymentMode,schoolOffers,directSchoolOffers},{...deps,verifyDatabase:deps.verifyDatabase??verifyNativeProductionDatabase});
 }
 
 async function startConfiguredStaging(config,{openPool=openNativePool,verifyDatabase=verifyNativeStagingDatabase,
@@ -114,7 +114,9 @@ async function startConfiguredStaging(config,{openPool=openNativePool,verifyData
   if(parentNotificationWrites){if(!parentNotificationReads)throw fail('SQL_PARENT_NOTIFICATION_WRITE_CONFIGURATION_INVALID');await assertParentNotificationWriteAcl(pool);}
   if(config.purpose==='production'&&config.tracking?.productionEnabled===true)await assertCaptainScreenAcl(pool,{notificationWrites:parentNotificationWrites});
   const schoolOffers=config.purpose==='production'&&config.schoolOffers===true;
-  if(schoolOffers){await assertSchoolOfferReleaseHistory(pool);await assertSchoolOfferReleaseAcl(pool);}
+  const directSchoolOffers=schoolOffers&&config.directSchoolOffers===true;
+  let directSchoolOfferLedger=false;
+  if(schoolOffers){const history=await assertSchoolOfferReleaseHistory(pool,{directSchoolOffers});directSchoolOfferLedger=history==='direct-school-offers-19';await assertSchoolOfferReleaseAcl(pool,{directMigrationPresent:directSchoolOfferLedger});if(directSchoolOffers)await assertDirectCreationAcl(pool);}
   const payments=config.purpose==='production'&&config.paymentMode==='live'?await preparePayments(pool,config.paymentEnv):null;
   const app=express();app.disable('x-powered-by');app.set('trust proxy',false);
   app.use((req,res,next)=>{
@@ -178,7 +180,7 @@ async function startConfiguredStaging(config,{openPool=openNativePool,verifyData
   }
   const tracking=['isolated-staging','production'].includes(config.purpose)?config.tracking:undefined;
   const finance=config.purpose==='production'?{...(payments?.finance??{productionPaymentsDisabled:true}),
-   school:{routeEstimator:config.financeRouting?.school},
+   school:{routeEstimator:config.financeRouting?.school,directSchoolOffers,directSchoolOfferLedger},
    commute:{getRoute:config.financeRouting?.commute}}:undefined;
   const documentConfig=config.instituteEnrollmentDocuments;
   const documentsEnabled=config.purpose==='production'&&documentConfig?.enabled===true;
@@ -199,8 +201,8 @@ async function startConfiguredStaging(config,{openPool=openNativePool,verifyData
    captainRegistrationCleanup=createCaptainRegistrationCleanup(bundle.auth.driver.registration);
   }
   if(schoolOffers){
-   mountSchoolOfferRelease(app,pool,bundle.auth);
-   schoolOfferExpiry=createSchoolOfferExpiry(pool,bundle.auth);
+   mountSchoolOfferRelease(app,pool,{...bundle.auth,directSchoolOffers});
+   schoolOfferExpiry=createSchoolOfferExpiry(pool,bundle.auth,{directSchoolOffers});
   }
   if(documentsEnabled){
    if(typeof documentSessionConfig?.verifyInstituteClaims!=='function')throw fail('SQL_INSTITUTE_DOCUMENT_SERVICE_INVALID');

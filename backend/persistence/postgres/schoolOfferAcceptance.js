@@ -9,8 +9,8 @@ const held=()=>problem(409,'SCHOOL_OFFER_NOT_AVAILABLE');
 
 // Isolated acceptance only. Requires an already-dispatched, finite, SQL School
 // offer; opened offers must not be bulk-imported as actionable on cutover.
-export function createSchoolOfferAcceptance(pool,{testOnly,productionEnabled,driverAuth,clock=()=>new Date()}={}){
- if((testOnly===true)===(productionEnabled===true)||typeof pool?.connect!=='function'||typeof driverAuth?.authenticate!=='function')throw TypeError('Explicit isolated School offer acceptance required');
+export function createSchoolOfferAcceptance(pool,{testOnly,productionEnabled,directSchoolOffers=false,legacyDirectOnly=false,driverAuth,clock=()=>new Date()}={}){
+ if((testOnly===true)===(productionEnabled===true)||legacyDirectOnly&&(!productionEnabled||!directSchoolOffers)||typeof pool?.connect!=='function'||typeof driverAuth?.authenticate!=='function')throw TypeError('Explicit isolated School offer acceptance required');
  async function accept(token,requestId,generation=1){
   if(!validId(requestId)||!generationOK(generation))throw problem(404,'SCHOOL_OFFER_NOT_FOUND');
   const {row:identity}=await driverAuth.authenticate(token);
@@ -46,7 +46,8 @@ export function createSchoolOfferAcceptance(pool,{testOnly,productionEnabled,dri
     !Array.isArray(request.delayedDriverIds)||request.delayedDriverIds.includes(driver.driverId))throw held();
    const direct=request.requestType==='existing_driver'&&booking.driverChoice==='existing'&&booking.status==='awaiting_driver'&&request.requestedDriverId===driver.driverId&&booking.requestedDriverId===driver.driverId;
    const matched=request.requestType==='new_driver'&&booking.driverChoice==='new'&&booking.status==='driver_searching'&&!booking.requestedDriverId&&!request.requestedDriverId;
-   if(!matched&&(productionEnabled===true||!direct))throw held();
+   if(legacyDirectOnly&&!direct||!matched&&(!direct||productionEnabled===true&&!directSchoolOffers))throw held();
+   if(direct&&(generation!==1||driver.vehicleType!==booking.quote?.vehicleType?.toLowerCase?.()))throw held();
    if((await c.query('SELECT 1 FROM asan_app.booking_checkout_intents WHERE booking_id=$1 UNION ALL SELECT 1 FROM asan_app.bookingpayments WHERE "bookingId"=$1 LIMIT 1',[booking._id])).rows.length)throw held();
    // Only an edition issued by the isolated SQL dispatch service can advance.
    // Exact booking snapshot and deadline must still match. Legacy offers never
@@ -55,7 +56,7 @@ export function createSchoolOfferAcceptance(pool,{testOnly,productionEnabled,dri
     WHERE o.request_id=$1 AND o.generation=$8 AND o.booking_id=b."_id" AND b."_id"=$2 AND o.parent_id=$3 AND o.driver_id=$4 AND o.driver_ref=$6
       AND o.expires_at=$7 AND o.issued_at<=$5 AND o.expires_at>$5 AND o.accepted_at IS NULL
       AND NOT EXISTS(SELECT 1 FROM asan_app.school_offer_terminal t WHERE t.request_id=o.request_id AND t.generation=o.generation)
-      AND o.booking_scope=${scopeSQL} RETURNING o.request_id`,[requestId,booking._id,parent._id,driver._id,date,driver.driverId,request.offerExpiresAt,generation])).rows;
+      AND (CASE WHEN $9::boolean THEN o.issuer_id IS NULL ELSE o.issuer_id IS NOT NULL END) AND o.booking_scope=${scopeSQL} RETURNING o.request_id`,[requestId,booking._id,parent._id,driver._id,date,driver.driverId,request.offerExpiresAt,generation,direct])).rows;
    if(evidence.length!==1)throw held();
    await c.query(`UPDATE asan_app.driverrequests SET status='Assigned',"matchingStatus"='Accepted',"assignedDriverId"=$2,"assignedAt"=$3,"respondedAt"=$3,"offerExpiresAt"=NULL,"currentOfferDriverIds"='[]',"rejectionReason"='',"updatedAt"=$3 WHERE "_id"=$1`,[requestId,driver.driverId,date]);
    await c.query(`UPDATE asan_app.bookings SET status='awaiting_payment',"assignedDriverId"=$2,"updatedAt"=$3 WHERE "_id"=$1`,[booking._id,driver.driverId,date]);
@@ -81,7 +82,7 @@ async function nominationScope(c,requestId,lock){
    if(!booking||booking.driverChoice!=='new'||booking.status!=='driver_searching'||booking.requestedDriverId||booking.assignedDriverId||booking.paidAt||booking.paymentId||booking.couponAppliedAt)throw held();
    const request=(await c.query(`SELECT ${requestFields} FROM asan_app.driverrequests WHERE "_id"=$1 AND "parentId"=$2 AND "bookingId"=$3 ${lockRow}`,[requestId,parent._id,booking._id])).rows[0];
    if(!request||request.requestType!=='new_driver'||request.status!=='Pending'||request.assignedDriverId||request.requestedDriverId||request.offerExpiresAt||request.childId!==booking.childId||!Array.isArray(request.currentOfferDriverIds)||request.currentOfferDriverIds.length!==0)throw held();
-   const prior=(await c.query(`SELECT o.*,o.booking_scope=${scopeSQL} AS "scopeMatches",t.disposition
+   const prior=(await c.query(`SELECT o.request_id,o.generation,o.booking_id,o.parent_id,o.driver_id,o.issuer_id,o.driver_ref,o.booking_scope,o.issued_at,o.expires_at,o.accepted_at,o.booking_scope=${scopeSQL} AS "scopeMatches",t.disposition
     FROM asan_app.school_offer_issuance o JOIN asan_app.bookings b ON b."_id"=o.booking_id
     LEFT JOIN asan_app.school_offer_terminal t ON t.request_id=o.request_id AND t.generation=o.generation
     WHERE o.request_id=$1 ORDER BY o.generation DESC LIMIT 1`,[requestId])).rows[0];
@@ -156,8 +157,8 @@ export function createSchoolOfferDispatch(pool,{testOnly,productionEnabled,sessi
 
 // No redispatch or acceptance reset. Request, booking, proof and terminal
 // receipt serialize through the same booking/request authorities.
-export function createSchoolOfferTerminal(pool,{testOnly,productionEnabled,driverAuth,clock=()=>new Date()}={}){
- if((testOnly===true)===(productionEnabled===true)||typeof pool?.connect!=='function'||typeof pool?.query!=='function'||typeof driverAuth?.authenticate!=='function')throw TypeError('Explicit isolated School offer terminal configuration required');
+export function createSchoolOfferTerminal(pool,{testOnly,productionEnabled,directSchoolOffers=false,legacyDirectOnly=false,driverAuth,clock=()=>new Date()}={}){
+ if((testOnly===true)===(productionEnabled===true)||legacyDirectOnly&&(!productionEnabled||!directSchoolOffers)||typeof pool?.connect!=='function'||typeof pool?.query!=='function'||typeof driverAuth?.authenticate!=='function')throw TypeError('Explicit isolated School offer terminal configuration required');
  const dateNow=()=>{const date=new Date(clock());if(!Number.isFinite(+date))throw TypeError('Invalid terminal clock');return date;};
  async function finish(requestId,generation,mode,token){
   if(!validId(requestId)||!generationOK(generation))throw held();
@@ -170,8 +171,8 @@ export function createSchoolOfferTerminal(pool,{testOnly,productionEnabled,drive
    const b=p&&(await c.query(`SELECT ${bookingFields} FROM asan_app.bookings b WHERE b."_id"=$1 AND b."parentId"=$2 AND b."driverRequestId"=$3 FOR UPDATE`,[hint.booking_id,p._id,requestId])).rows[0];
    const r=b&&(await c.query(`SELECT ${requestFields} FROM asan_app.driverrequests WHERE "_id"=$1 AND "parentId"=$2 AND "bookingId"=$3 FOR UPDATE`,[requestId,p._id,b._id])).rows[0];
    if(!r||p.accountSource!=='individual'||p.instituteId||!p.isActive||p.deletedAt)throw held();
-   const o=(await c.query(`SELECT o.*,o.booking_scope=${scopeSQL} AS "scopeMatches" FROM asan_app.school_offer_issuance o JOIN asan_app.bookings b ON b."_id"=o.booking_id WHERE o.request_id=$1 AND o.booking_id=$2 AND o.parent_id=$3 AND o.generation=$4 FOR UPDATE OF o`,[requestId,b._id,p._id,generation])).rows[0];
-   if(!o)throw held();
+   const o=(await c.query(`SELECT o.request_id,o.generation,o.booking_id,o.parent_id,o.driver_id,o.issuer_id,o.driver_ref,o.booking_scope,o.issued_at,o.expires_at,o.accepted_at,o.booking_scope=${scopeSQL} AS "scopeMatches" FROM asan_app.school_offer_issuance o JOIN asan_app.bookings b ON b."_id"=o.booking_id WHERE o.request_id=$1 AND o.booking_id=$2 AND o.parent_id=$3 AND o.generation=$4 FOR UPDATE OF o`,[requestId,b._id,p._id,generation])).rows[0];
+   if(!o||legacyDirectOnly&&o.issuer_id!==null)throw held();
    if(mode==='declined'){
     const {row:d}=await driverAuth.authenticate(token,c);
     if(!d||d._id!==o.driver_id||d.driverId!==o.driver_ref||d.status!=='approved'||d.accountSource!=='individual'||d.instituteId||d.deletedAt||!d.isActive)throw held();
@@ -180,8 +181,10 @@ export function createSchoolOfferTerminal(pool,{testOnly,productionEnabled,drive
    if(prior){if(prior.disposition!==mode)throw held();await c.query('COMMIT');return {requestId,disposition:mode,changed:false};}
    const date=dateNow(),expiry=+new Date(o.expires_at);
    if(o.accepted_at||!o.scopeMatches||+new Date(o.issued_at)>+date||(mode==='declined'?+date>=expiry:+date<expiry)||
-      b.status!=='driver_searching'||b.driverChoice!=='new'||b.requestedDriverId||b.assignedDriverId||b.paymentId||b.paidAt||b.couponAppliedAt||
-      r.childId!==b.childId||r.requestType!=='new_driver'||r.status!=='Pending'||r.matchingStatus!=='Offered'||r.assignedDriverId||r.requestedDriverId||
+      !(o.issuer_id!==null&&b.status==='driver_searching'&&b.driverChoice==='new'&&!b.requestedDriverId&&r.requestType==='new_driver'&&!r.requestedDriverId||
+        directSchoolOffers&&o.issuer_id===null&&generation===1&&b.status==='awaiting_driver'&&b.driverChoice==='existing'&&b.requestedDriverId===o.driver_ref&&r.requestType==='existing_driver'&&r.requestedDriverId===o.driver_ref)||
+      b.assignedDriverId||b.paymentId||b.paidAt||b.couponAppliedAt||
+      r.childId!==b.childId||r.status!=='Pending'||r.matchingStatus!=='Offered'||r.assignedDriverId||
       +new Date(r.offerExpiresAt)!==expiry||!Array.isArray(r.currentOfferDriverIds)||r.currentOfferDriverIds.length!==1||r.currentOfferDriverIds[0]!==o.driver_ref||
       !Array.isArray(r.offeredDriverIds)||!r.offeredDriverIds.includes(o.driver_ref))throw held();
    if((await c.query('SELECT 1 FROM asan_app.booking_checkout_intents WHERE booking_id=$1 UNION ALL SELECT 1 FROM asan_app.bookingpayments WHERE "bookingId"=$1 LIMIT 1',[b._id])).rows.length)throw held();
@@ -194,6 +197,10 @@ export function createSchoolOfferTerminal(pool,{testOnly,productionEnabled,drive
     "delayedDriverIds"=CASE WHEN $4='expired' THEN "delayedDriverIds"||$2::jsonb ELSE "delayedDriverIds" END
     WHERE "_id"=$1`,[requestId,JSON.stringify([o.driver_ref]),date,mode]);
    await c.query('UPDATE asan_app.bookings SET "updatedAt"=$2 WHERE "_id"=$1',[b._id,date]);
+   if(o.issuer_id===null){
+    const ended=mode==='declined';
+    await c.query('INSERT INTO asan_app.notifications("_id",parent,"recipientType",title,message,type,priority,"notificationKey",meta,"createdAt","updatedAt") VALUES($1,$2,\'parent\',$3,$4,\'driver_request_rejected\',\'low\',$5,$6::jsonb,$7,$7)',[randomBytes(12).toString('hex'),p._id,ended?'Captain declined your request':'Captain request expired',ended?'You can cancel this request and choose another Captain.':'The Captain did not respond before the offer expired. You can cancel this request and choose another Captain.',ended?'DIRECT_OFFER_DECLINED':'DIRECT_OFFER_EXPIRED',JSON.stringify({bookingId:b._id,requestId}),date]);
+   }
    await c.query('COMMIT');return {requestId,disposition:mode,changed:true};
   }catch(e){await c.query('ROLLBACK').catch(()=>{});throw e;}finally{c.release();}
  }
@@ -204,9 +211,9 @@ export function createSchoolOfferTerminal(pool,{testOnly,productionEnabled,drive
    const {rows}=await pool.query(`SELECT o.request_id,o.generation FROM asan_app.school_offer_issuance o
     JOIN asan_app.driverrequests r ON r."_id"=o.request_id AND r."bookingId"=o.booking_id
     JOIN asan_app.bookings b ON b."_id"=o.booking_id
-    WHERE o.accepted_at IS NULL AND o.expires_at<=$1 AND b.status='driver_searching' AND r.status='Pending' AND r."matchingStatus"='Offered'
+    WHERE o.accepted_at IS NULL AND o.expires_at<=$1 AND (b.status='driver_searching' OR ($3::boolean AND b.status='awaiting_driver' AND o.issuer_id IS NULL)) AND r.status='Pending' AND r."matchingStatus"='Offered'
       AND NOT EXISTS(SELECT 1 FROM asan_app.school_offer_terminal t WHERE t.request_id=o.request_id AND t.generation=o.generation)
-    ORDER BY o.expires_at,o.request_id LIMIT $2`,[dateNow(),limit]);
+    ORDER BY o.expires_at,o.request_id LIMIT $2`,[dateNow(),limit,directSchoolOffers]);
    const results=[];for(const row of rows){try{results.push(await finish(row.request_id,row.generation,'expired'));}catch(e){if(e?.code!=='SCHOOL_OFFER_NOT_AVAILABLE')throw e;results.push({requestId:row.request_id,changed:false,held:true});}}
    return results;
   }

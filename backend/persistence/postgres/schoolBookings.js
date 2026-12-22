@@ -1,6 +1,7 @@
 import {randomBytes,createHash} from 'node:crypto';
 import express from 'express';
 import {quoteForDistance,CURRENT_PRICING_VERSION} from '../../services/bookingPricing.js';
+import {isSchoolNomineeRef} from './schoolOfferAcceptance.js';
 import {monthEnd} from '../../services/paymentRules.js';
 import {overlappingBookingChildren} from '../../services/bookingChildOverlap.js';
 
@@ -33,7 +34,7 @@ function savedDetails(source,date){
 }
 
 /** Opt-in SQL-only router for /api/bookings. No listener/provider starts on import. */
-export function createSchoolBookingsRouter(pool,{authenticate,routeEstimator,clock=()=>new Date(),providerTimeoutMs=10000}={}){
+export function createSchoolBookingsRouter(pool,{authenticate,routeEstimator,directSchoolOffers=false,directSchoolOfferLedger=false,clock=()=>new Date(),providerTimeoutMs=10000}={}){
  if(typeof pool?.query!=='function'||typeof pool?.connect!=='function'||typeof authenticate!=='function')throw new TypeError('SQL pool and current-session authenticator are required');
  if(!Number.isSafeInteger(providerTimeoutMs)||providerTimeoutMs<1||providerTimeoutMs>30000)throw new TypeError('Invalid route timeout');
  const router=express.Router(),now=()=>{const d=new Date(clock());if(!Number.isFinite(+d))throw TypeError('Invalid booking clock');return d;};
@@ -98,9 +99,10 @@ export function createSchoolBookingsRouter(pool,{authenticate,routeEstimator,clo
  router.post('/request',handler(async(req,res)=>{
   await budget(req.schoolActor.id,'create',6);await budget(req.schoolActor.id,'road',12);
   if(!['new','existing'].includes(req.body?.driverChoice))throw problem('Choose an existing or new driver.');
-  // Initial existing-driver offers need the matching lane's reviewed dispatch;
-  // do not create a request and claim the driver received it in its absence.
-  if(req.body.driverChoice==='existing')throw held('SQL driver offer dispatch is not yet enabled.');
+  const direct=req.body.driverChoice==='existing';
+  if(direct&&!directSchoolOffers)throw held('Direct driver requests are not enabled.');
+  const target=direct&&typeof req.body.requestedDriverId==='string'?req.body.requestedDriverId.trim().toUpperCase():'';
+  if(direct&&!isSchoolNomineeRef(target))throw problem('Enter a valid Captain ASAN ID.');
   const expiry=Number(new Date(req.body?.quote?.expiresAt));if(!Number.isFinite(expiry)||expiry<=+now())throw problem('This quote has expired. Please calculate a new quote.');
   const details=await calculate(req.body);
   if(req.body.quote.pricingVersion!==CURRENT_PRICING_VERSION||Number(req.body.quote.childCount)!==details.children.length||Math.round(Number(req.body.quote.totalMonthly)*100)!==Math.round(details.quote.totalMonthly*100))throw problem('Pricing has changed. Please calculate your monthly price again.',409);
@@ -110,9 +112,20 @@ export function createSchoolBookingsRouter(pool,{authenticate,routeEstimator,clo
    if(others.length>500)throw held('Too many ongoing bookings need review.');
    const overlapping=others.filter(item=>{if(ended(item,date))return false;const began=item.serviceStartsAt?new Date(item.serviceStartsAt):item.startDate?new Date(item.startDate):date;const ends=item.serviceEndsAt?new Date(item.serviceEndsAt):monthEnd(began);return !Number.isFinite(+began)||!Number.isFinite(+ends)||(+began<+end&&+start<+ends);});
    if(overlappingBookingChildren(details.children,overlapping).length)throw problem('These children already have a booking in progress for this period. Open that booking to continue.',409,'BOOKING_CHILD_OVERLAP');
-   return insertBooking(c,p,details,{startDate});
+   if(!direct)return insertBooking(c,p,details,{startDate});
+   const {booking,request}=await insertBooking(c,p,details,{startDate,driverId:target,status:'awaiting_driver'});
+   const assigned=(await c.query('SELECT "_id","driverId" FROM asan_app.drivers WHERE "driverId"=$1 AND "vehicleType"=$2 AND status=\'approved\' AND "isActive" AND "deletedAt" IS NULL AND "accountSource"=\'individual\' AND "instituteId" IS NULL FOR SHARE',[target,details.quote.vehicleType.toLowerCase()])).rows;
+   if(assigned.length!==1)throw problem('This ASAN ID is not available for this vehicle type.',409,'DIRECT_DRIVER_UNAVAILABLE');
+   if((await c.query('SELECT 1 FROM asan_app.children WHERE "_id"=ANY($1::text[]) AND ("instituteId" IS NOT NULL OR "activeBookingId" IS NOT NULL OR COALESCE("driverId",\'\') NOT IN (\'\',$2)) LIMIT 1',[booking.childIds,target])).rows.length)
+    throw problem('A child already has an assignment that needs review.',409,'BOOKING_CHILD_ASSIGNMENT_CONFLICT');
+   const issuedAt=now(),expiresAt=new Date(+issuedAt+900000);
+   const proof=(await c.query('INSERT INTO asan_app.school_offer_issuance(request_id,generation,booking_id,parent_id,driver_id,issuer_id,parent_issuer_id,driver_ref,booking_scope,issued_at,expires_at) SELECT $1,1,b."_id",$3,$4,NULL,$3,$5,jsonb_build_object(\'childId\',b."childId",\'childIds\',b."childIds",\'quote\',b.quote,\'route\',b.route),$6,$7 FROM asan_app.bookings b WHERE b."_id"=$2 AND b."parentId"=$3 RETURNING request_id',[request._id,booking._id,p._id,assigned[0]._id,target,issuedAt,expiresAt])).rows;
+   if(proof.length!==1)throw held('Could not issue the direct offer.');
+   const offered=(await c.query('UPDATE asan_app.driverrequests SET "matchingStatus"=\'Offered\',"currentOfferDriverIds"=$2::jsonb,"offeredDriverIds"=$2::jsonb,"offerExpiresAt"=$3,"updatedAt"=$4 WHERE "_id"=$1 RETURNING *',[request._id,JSON.stringify([target]),expiresAt,issuedAt])).rows[0];
+   if(!offered)throw held('Could not issue the direct offer.');
+   return {booking,request:offered};
   });
-  res.status(201).json({success:true,message:'Your request is in the institute review queue',data:{...data,targetDriverId:null,offerSent:false}});
+  res.status(201).json({success:true,message:direct?'Your offer is available to the selected Captain.':'Your request is in the institute review queue',data:{...data,targetDriverId:direct?target:null,offerSent:direct}});
  }));
  router.get('/mine',handler(async(req,res)=>{
   const limit=req.query.limit===undefined?50:Number(req.query.limit);if(!Number.isInteger(limit)||limit<1||limit>100)throw problem('Invalid page size.');
@@ -166,6 +179,8 @@ export function createSchoolBookingsRouter(pool,{authenticate,routeEstimator,clo
  }))));
  router.put('/mine/:id/retry-search',handler(async(req,res)=>res.json(await tx(req,async(c,p)=>{
   const row=await booking(c,p._id,req.params.id);if(row.status!=='awaiting_driver'||row.driverChoice!=='existing')throw problem('No eligible existing-driver request was found.',404);
+  if((directSchoolOffers||directSchoolOfferLedger)&&(await c.query('SELECT request_id FROM asan_app.school_offer_issuance WHERE booking_id=$1 AND issuer_id IS NULL',[row._id])).rows.length)throw problem('Cancel this closed direct request before beginning a new driver search.',409,'DIRECT_REQUEST_RESTART_REQUIRED');
+
   const request=(await c.query('SELECT * FROM asan_app.driverrequests WHERE "_id"=$1 AND "parentId"=$2 AND "bookingId"=$3 FOR UPDATE',[row.driverRequestId,p._id,row._id])).rows[0];if(!request||request.status!=='Pending'||request.matchingStatus!=='Exhausted')throw problem('This request cannot be changed to driver search.',409);
   await c.query(`UPDATE asan_app.driverrequests SET "requestType"='new_driver',"requestedDriverId"='',"matchingStatus"='Searching',"offeredDriverIds"='[]',"currentOfferDriverIds"='[]',"rejectedDriverIds"='[]',"offerExpiresAt"=NULL,"rejectionReason"='',"updatedAt"=$2 WHERE "_id"=$1`,[request._id,now()]);
   const changed=(await c.query(`UPDATE asan_app.bookings SET "driverChoice"='new',"requestedDriverId"='',status='driver_searching',"updatedAt"=$2 WHERE "_id"=$1 RETURNING *`,[row._id,now()])).rows[0];return {success:true,message:'Your request is with the institute. An administrator will select a driver.',data:changed};
