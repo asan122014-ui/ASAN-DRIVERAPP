@@ -1,5 +1,6 @@
 import {schoolOfferReleaseMode, directSchoolOfferReleaseMode, isSchoolOfferReleasePath, assertSchoolOfferReleaseAcl, assertDirectCreationAcl, assertSchoolOfferReleaseHistory, createSchoolOfferExpiry, mountSchoolOfferRelease} from './schoolOfferRelease.js';
 import {createPaymentSupervisor} from './paymentSupervisor.js';
+import {createParentFcmSupervisor,verifyParentFcmBoundary} from './parentFcm.js';
 import {assertCaptainRegistrationAcl,createCaptainRegistrationCleanup} from './captainRegistrationStartup.js';
 import {createPaymentWebhookRouter} from '../../persistence/postgres/paymentWebhookInbox.js';
 import {createPaymentRecovery} from '../../persistence/postgres/paymentRecovery.js';
@@ -71,11 +72,12 @@ export async function startProductionPostgres(input,deps={}){
 
 async function startConfiguredStaging(config,{openPool=openNativePool,verifyDatabase=verifyNativeStagingDatabase,
  attachFeatures=attachPostgresFeatures,createHttpServer=createServer,preparePayments=prepareLivePaymentStartup,prepareInstituteEnrollmentDocuments}={}){
- let supervisor,captainRegistrationCleanup,websiteEnquiryWorker,schoolReviewWorker,schoolOfferExpiry,pool,server,bundle,io,trackingSockets,documentService,closePromise,ready=false;
+ let supervisor,parentFcmWorker,captainRegistrationCleanup,websiteEnquiryWorker,schoolReviewWorker,schoolOfferExpiry,pool,server,bundle,io,trackingSockets,documentService,closePromise,ready=false;
  function close(){
   if(closePromise)return closePromise;
   closePromise=(async()=>{ready=false;
   const drained=supervisor?.stop();
+  const pushDrained=parentFcmWorker?.stop();
   const drainedCaptainRegistration=captainRegistrationCleanup?.stop();
   const drainedSchoolReview=schoolReviewWorker?.stop();
   const drainedWebsiteEnquiry=websiteEnquiryWorker?.stop();
@@ -83,6 +85,7 @@ async function startConfiguredStaging(config,{openPool=openNativePool,verifyData
   if(io)await new Promise(resolve=>io.close(resolve));
   if(server?.listening)await new Promise(resolve=>{const deadline=setTimeout(()=>server.closeAllConnections(),10000);deadline.unref();server.close(()=>{clearTimeout(deadline);resolve();});server.closeIdleConnections();});
   await drained;
+  await pushDrained;
   await drainedSchoolReview;
   await drainedWebsiteEnquiry;
   await drainedCaptainRegistration;
@@ -107,6 +110,11 @@ async function startConfiguredStaging(config,{openPool=openNativePool,verifyData
    if(config.purpose!=='production'||config.deploymentTarget!=='render'||typeof website.send!=='function')throw fail('SQL_WEBSITE_ENQUIRY_CONFIGURATION_INVALID');
    await assertWebsiteEnquiryAcl(pool);
    websiteEnquiryWorker=createWebsiteEnquirySupervisor(pool,website);
+  }
+  if(config.parentFcm){
+   if(config.purpose!=='production'||config.deploymentTarget!=='render')throw fail('SQL_PARENT_FCM_CONFIGURATION_INVALID');
+   await verifyParentFcmBoundary(pool);
+   parentFcmWorker=createParentFcmSupervisor(pool,{...config.parentFcm,onError:code=>console.warn(code)});
   }
   const parentNotificationReads=config.purpose==='production'&&config.parentNotificationReads===true;
   if(parentNotificationReads)await assertParentFeedReadAcl(pool);
@@ -227,6 +235,7 @@ async function startConfiguredStaging(config,{openPool=openNativePool,verifyData
   }
   await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(config.port,config.host,()=>{server.off('error',reject);resolve();});});
   supervisor?.start();
+  parentFcmWorker?.start();
   captainRegistrationCleanup?.start();
   schoolReviewWorker?.start();
   websiteEnquiryWorker?.start();
