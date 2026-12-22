@@ -1,4 +1,4 @@
-import {randomBytes,randomUUID} from 'node:crypto';
+import {randomBytes,randomUUID,randomInt} from 'node:crypto';
 import {registrationErrors,normalizeCredential} from '../../services/driverRegistrationValidation.js';
 
 export const driverDocumentFields=Object.freeze(['licenseFront','licenseBack','rcFront','rcBack','insurance','idFront','idBack']);
@@ -10,7 +10,17 @@ const context=email=>({email,purpose:'driver_register',subject:email,binding:JSO
 const documentReference=value=>typeof value==='string'&&/^r2:\/\/asan\/drivers\/[a-f0-9-]{36}\.jpg$/.test(value);
 const profileReference=value=>typeof value==='string'&&/^cld-profile:\/\/asan\/profiles\/[a-f0-9-]{36}$/.test(value);
 
-export function createPostgresDriverRegistration(pool,{otp,sessions,storage,clock=()=>new Date()}={}){
+const driverIdAlphabet='ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
+const publicIdValid=id=>typeof id==='string'&&/^ASAN-[A-Z0-9]{6}$/.test(id)&&/[A-Z]/.test(id.slice(5))&&/[0-9]/.test(id.slice(5));
+export function generateIndividualDriverId(){
+ // Six random public characters are unrelated to the 24-character account key.
+ // Guarantee both a letter and a number; reroll uniformly until qualified.
+ let id;
+ do{id='ASAN-'+Array.from({length:6},()=>driverIdAlphabet[randomInt(driverIdAlphabet.length)]).join('');}while(!publicIdValid(id));
+ return id;
+}
+
+export function createPostgresDriverRegistration(pool,{otp,sessions,storage,clock=()=>new Date(),idCandidate=generateIndividualDriverId}={}){
  if(!pool?.connect||!otp?.consume||!otp?.issue||!sessions?.issueSession)throw TypeError('SQL registration dependencies required');
  const now=()=>new Date(clock());
  const configured=()=>{if(typeof storage?.reserve!=='function'||typeof storage?.upload!=='function'||typeof storage?.remove!=='function')throw hold();};
@@ -70,8 +80,17 @@ export function createPostgresDriverRegistration(pool,{otp,sessions,storage,cloc
     const duplicate=await client.query('SELECT 1 FROM asan_app.drivers WHERE lower(btrim(email))=$1 OR phone=$2 LIMIT 1',[values.email,values.phone]);
     const rejected=await client.query('SELECT 1 FROM asan_app.rejecteddrivers WHERE lower(btrim(email))=$1 AND active=true AND acknowledged=false LIMIT 1',[values.email]);
     if(duplicate.rows.length||rejected.rows.length)throw problem('An existing application needs review.',409,'DRIVER_APPLICATION_EXISTS');
-    const row={_id:id,...values,location:values.homeLocation,driverId:'ASAN-'+id.toUpperCase(),status:'pending',accountSource:'individual',isActive:true,isOnline:false,currentStatus:'offline',sessionVersion:0,createdAt:now(),updatedAt:now(),...Object.fromEntries(driverDocumentFields.map(field=>[field,resultFiles[field].reference])),profilePhoto:resultFiles.profilePhoto?.url??'',profilePhotoPublicId:resultFiles.profilePhoto?.publicId??''};
-    const keys=Object.keys(row);await client.query('INSERT INTO asan_app.drivers ('+keys.map(k=>'"'+k+'"').join(',')+') VALUES ('+keys.map((_,index)=>'$'+(index+1)).join(',')+')',keys.map(k=>['homeLocation','location'].includes(k)?JSON.stringify(row[k]):row[k]));
+    const row={_id:id,...values,location:values.homeLocation,driverId:idCandidate(),status:'pending',accountSource:'individual',isActive:true,isOnline:false,currentStatus:'offline',sessionVersion:0,createdAt:now(),updatedAt:now(),...Object.fromEntries(driverDocumentFields.map(field=>[field,resultFiles[field].reference])),profilePhoto:resultFiles.profilePhoto?.url??'',profilePhotoPublicId:resultFiles.profilePhoto?.publicId??''};
+    const keys=Object.keys(row);let inserted=false;
+    for(let tries=0;tries<24;tries++){
+     if(tries)row.driverId=idCandidate();
+     if(!publicIdValid(row.driverId))throw problem('Captain ID generation failed. Retry registration.',503,'CAPTAIN_ID_UNAVAILABLE');
+     // Conflict arbitration is the unique partial driverId index, not a racy precheck.
+     // All other uniqueness errors still fail the registration normally.
+     const created=await client.query('INSERT INTO asan_app.drivers ('+keys.map(k=>'"'+k+'"').join(',')+') VALUES ('+keys.map((_,index)=>'$'+(index+1)).join(',')+') ON CONFLICT ("driverId") WHERE "driverId" IS NOT NULL DO NOTHING RETURNING "_id"',keys.map(k=>['homeLocation','location'].includes(k)?JSON.stringify(row[k]):row[k]));
+     if(created.rows.length===1){inserted=true;break;}
+    }
+    if(!inserted)throw problem('Captain ID generation is busy. Request a new OTP and retry.',503,'CAPTAIN_ID_UNAVAILABLE');
     const session=await sessions.issueSession({kind:'driver',accountId:id},client);
     await client.query("UPDATE asan_app.driver_registration_attempts SET status='completed',driver_id=$2,email='completed:'||id,phone='completed:'||id,vehicle_number='completed:'||id,license_number='completed:'||id,updated_at=$3 WHERE id=$1",[id,id,now()]);
     await client.query("UPDATE asan_app.driver_registration_assets SET state='retained' WHERE attempt_id=$1",[id]);

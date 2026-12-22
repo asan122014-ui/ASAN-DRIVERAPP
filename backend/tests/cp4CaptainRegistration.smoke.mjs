@@ -7,7 +7,7 @@ import {productionMigrationManifest} from '../runtime/postgres/manifest.js';
 import {createPostgresOtp} from '../persistence/postgres/authOtp.js';
 import {createPostgresAuthSessions} from '../persistence/postgres/authSessionsCore.js';
 import {createPostgresDriverAuth} from '../persistence/postgres/driverAuth.js';
-import {driverDocumentFields} from '../persistence/postgres/driverRegistration.js';
+import {driverDocumentFields,createPostgresDriverRegistration,generateIndividualDriverId} from '../persistence/postgres/driverRegistration.js';
 import {assertCaptainRegistrationAcl} from '../runtime/postgres/captainRegistrationStartup.js';
 const {PGlite}=await import(pathToFileURL(process.env.ASAN_REHEARSAL_PGLITE).href);
 const db=new PGlite();
@@ -46,6 +46,7 @@ try{
  assert.equal(uploads.length,0);
  const result=await auth.registration.register({...body,challengeId:challenge.challengeId,otp:otpCode},files());
  assert.equal(result.status,'pending');assert.equal(uploads.length,8);
+ assert.match(result.data.driverId,/^ASAN-[A-Z0-9]{6}$/);assert.match(result.data.driverId.slice(5),/[A-Z]/);assert.match(result.data.driverId.slice(5),/[0-9]/);assert.match(result.data._id,/^[a-f0-9]{24}$/);
  const row=(await db.query('SELECT status,"accountSource" FROM asan_app.drivers WHERE "_id"=$1',[result.data._id])).rows[0];
  assert.equal(row.status,'pending');assert.equal(row.accountSource,'individual');
   assert.equal((await auth.registration.readDocument(result.data._id,'licenseFront')).url,'https://fixture.invalid/short-lived');
@@ -77,5 +78,16 @@ try{
  assert.equal((await captainAdminDetail({...raw,accountSource:'institute'},auth.registration)).licenseFront,raw.licenseFront);
  await assert.rejects(auth.registration.readDocument('f'.repeat(24),'licenseFront'));
  await assert.rejects(auth.sendRegisterOtp(body));assert.equal(uploads.length,8);
- console.log('PASS fictional SQL OTP-first registration, eight private/profile assets, pending account, protected Admin document lookup, atomic approval, duplicate approval and fail-closed ACL');
+ // Reroll on an actual PostgreSQL unique-index collision, preserving the OTP
+ // consumption and all assets in the same fictional registration.
+ const second={...body,email:'second@example.invalid',phone:'9876543211',vehicleNumber:'TS09AB1235',licenseNumber:'TS0920200012346'};
+ const secondChallenge=await auth.sendRegisterOtp(second);
+ const nextId=result.data.driverId==='ASAN-A1B2C3'?'ASAN-Z9Y8X7':'ASAN-A1B2C3';
+ const candidates=[result.data.driverId,nextId];let calls=0;
+ const retry=createPostgresDriverRegistration(pool,{otp,sessions,storage,idCandidate:()=>candidates[calls++]});
+ const secondResult=await retry.register({...second,challengeId:secondChallenge.challengeId,otp:codeBox.get(second.email)},files());
+ assert.equal(secondResult.data.driverId,nextId);assert.equal(calls,2);assert.equal(uploads.length,16);
+ assert.notEqual(secondResult.data._id,result.data._id);
+ for(let i=0;i<1000;i++){const value=generateIndividualDriverId();assert.match(value,/^ASAN-[A-Z0-9]{6}$/);assert.match(value.slice(5),/[A-Z]/);assert.match(value.slice(5),/[0-9]/);}
+ console.log('PASS fictional SQL OTP-first registration, eight private/profile assets, pending account, protected Admin document lookup, atomic approval, duplicate approval, six-character ID and actual index-collision retry, fail-closed ACL');
 }finally{await db.close();}
