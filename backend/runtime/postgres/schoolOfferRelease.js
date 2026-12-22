@@ -1,3 +1,4 @@
+import {createSchoolOfferList} from '../../persistence/postgres/schoolOfferList.js';
 import express from 'express';
 import {verifyInstituteBridgeHistory} from './instituteBridgeLedger.js';
 import {createSchoolOfferHttp} from '../../persistence/postgres/schoolOfferHttp.js';
@@ -15,6 +16,23 @@ const scopedDriver=sessions=>Object.freeze({async authenticate(token,c){
  return {row};
 }});
 export function mountSchoolOfferRelease(app,pool,{sessions,clock}={}){
+ // Legacy clients cannot safely consume a redacted offer or submit its generation.
+ // Return a real empty list when none is assigned; require the current app otherwise.
+ const legacyList=createSchoolOfferList(pool,{productionEnabled:true,driverAuth:scopedDriver(sessions),clock,includeDetails:false});
+ app.get('/api/driver-request/offers',async(req,res)=>{
+  res.set('Cache-Control','private, no-store');
+  const raw=req.get('authorization');
+  const token=typeof raw==='string'&&raw.length<=8192&&/^Bearer ([A-Za-z0-9_.-]+)$/i.exec(raw)?.[1];
+  if(!token)return res.status(401).json({success:false,code:'SCHOOL_OFFER_AUTH_REQUIRED'});
+  try{
+   const offers=await legacyList.list(token);
+   if(!offers.length)return res.json({success:true,data:[]});
+   return res.status(409).json({success:false,code:'SCHOOL_OFFER_APP_UPDATE_REQUIRED',message:'Update the Captain app to view and respond to your school offer.'});
+  }catch(e){
+   const status=[401,403].includes(e?.status)?e.status:503;
+   return res.status(status).json({success:false,code:'SCHOOL_OFFER_UNAVAILABLE',message:'School offers could not be loaded.'});
+  }
+ });
  const routes=express.Router({strict:true,caseSensitive:true});
  routes.use('/admin-queue',createSchoolOfferQueue(pool,{sessions}));
  routes.use(createSchoolOfferHttp(pool,{productionEnabled:true,sessions,driverAuth:scopedDriver(sessions),clock,includeDetails:false,requireSuperAdminDispatch:true}));
