@@ -23,14 +23,13 @@ feature. No old enquiries are imported or replayed.
   notifications sender. OTP's ASAN_PRODUCTION_EMAIL_FROM remains unchanged.
   Verify provider acceptance and actual team-inbox delivery separately,
   with approved fictional data, before calling production mail verified.
-- No new table/column/migration is required. Expected effective column
-  permissions are in assertWebsiteEnquiryAcl. Required: INSERT for the
-  enquiry fields and the existing audit trigger's fields; INSERT, SELECT
-  and UPDATE for the exact named existing outbox fields. This is a readback
-  check, not a grant, and it was not executed against AWS. The worker's
-  row filter is an application boundary, not a PostgreSQL row ACL. Do not
-  casually add broad table/object grants to an existing shared role; check
-  effective ACLs and review any missing access separately.
+- Migration 023 adds only the dedicated website enquiry queue and its scoped ACLs.
+  The app gets 14 named enquiry INSERT columns, keeps 8 existing audit INSERT
+  columns, and uses exactly 4 INSERT, 8 SELECT and 9 UPDATE columns on the
+  dedicated queue. No shared outbox permission or queue DELETE/TRUNCATE.
+  Startup verifies expected column grants and rejects broad/unrelated access.
+  Generic capture leaves website INSERT mail to the dedicated path once 023
+  exists; other activity and monthly behavior is unchanged.
 - Keep trust proxy disabled. The SQL intake does not use peer IP or any
   forwarded header for budgets, so unrelated contacts behind a shared proxy
   do not share an individual cap. In a rolling 15-minute window per process:
@@ -74,3 +73,30 @@ rollback if the outbox write fails, fixed email recipients, one delivery
 per fixture ID, unrelated job isolation, PII clearing after acceptance,
 and separate normalized-contact limits for visitors using the same peer. The unit tests also cover rolling expiry, aggregate limits, and process-local reset. This is not evidence of a
 live AWS permission check, hosted Render startup, or real email delivery.
+
+## Owner-only migration apply/readback plan (not run)
+
+1. Keep the website feature disabled. Connect as the authorized migration
+   owner to private asanrides_prod with certificate/hostname-verified TLS,
+   and confirm the exact build and 023 source digest. No stale candidate.
+2. Use one SQL transaction with ON_ERROR_STOP and a short lock timeout;
+   lock asan_app.runtime_migrations against concurrent append. Compare all
+   17 ordinal/name/digest rows against instituteBridgeManifest().instituteEnrollmentDocuments,
+   not only the count or last row. Confirm dedicated queue does not exist,
+   audit INSERT is 8/8, enquiry INSERT is 0/14, and existing shared outbox
+   access is absent. Stop on drift rather than revoking access automatically.
+3. Read aggregate counts only: pending/processing legacy website-prefixed
+   shared-outbox rows and live-origin website INSERT activity events with no
+   matching legacy website/activity outbox row. Both must be zero; reconcile
+   legitimate backlog separately if not. Confirm previous website queue
+   writer was never enabled, or ensure it is fenced during the check/apply.
+4. Apply the exact 023 SQL and append entry 18 in that same transaction:
+   023-website-enquiry-dedicated-queue /
+   d959d9467e2a521fab82a4556f2af53df112f628cd506076c260014c48d12d74 .
+   Verify all 18 ordered rows match the successor manifest, expected column
+   privileges match 14/8 and 4/8/9, no shared access or broad grants appeared,
+   and the newly created queue is empty. If any probe fails, roll back.
+5. Independently repeat metadata-only readback over verified TLS. Do not
+   inspect enquiry content or read queued email payloads. Keep the feature
+   disabled until release and provider readiness are verified. Any test mail
+   goes only to already authorized recipients after explicit approval.
