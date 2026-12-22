@@ -48,7 +48,12 @@ test('exact Render configuration allows notifications, school review, and a spli
  assert.equal(renderProductionConfig({...env,ASAN_PRODUCTION_INSTITUTE_DOCUMENTS:'disabled'}).database.maxConnections,5);
  assert.throws(()=>renderProductionConfig({...env,ASAN_PRODUCTION_INSTITUTE_INVITATIONS:'enabled'}),{code:'SQL_INSTITUTE_BRIDGE_FEATURES_HELD'});
  assert.throws(()=>renderProductionConfig({...env,ASAN_PRODUCTION_INSTITUTE_STAFF_INVITATIONS:'enabled'}),{code:'SQL_INSTITUTE_BRIDGE_FEATURES_HELD'});
- assert.throws(()=>renderProductionConfig({...env,ASAN_LIVE_PAYMENTS:'enabled',ASAN_LIVE_PAYMENT_RECOVERY:'enabled'}),{code:'SQL_CP4_LIVE_PAYMENTS_HELD'});
+ const live={...env,ASAN_LIVE_PAYMENTS:'enabled',ASAN_LIVE_PAYMENT_RECOVERY:'enabled'};
+ assert.throws(()=>renderProductionConfig(live),{code:'SQL_LIVE_PAYMENT_CONFIGURATION_REQUIRED'});
+ assert.throws(()=>renderProductionConfig({...live,ASAN_LIVE_PAYMENT_RECOVERY:'disabled'}),{code:'SQL_PRODUCTION_PAYMENT_MODE_REQUIRED'});
+ const configured={...live,ASAN_LIVE_RAZORPAY_KEY_ID:'rzp_live_Fictional',ASAN_LIVE_RAZORPAY_KEY_SECRET:'synthetic-adapter-secret',ASAN_LIVE_RAZORPAY_WEBHOOK_SECRET:'x'.repeat(32),ASAN_LIVE_RAZORPAY_ACCOUNT_ID:'acc_Fictional'};
+ assert.equal(renderProductionConfig(configured).paymentEnv.ASAN_LIVE_PAYMENTS,'enabled');
+ assert.throws(()=>renderProductionConfig({...configured,ASAN_LIVE_RAZORPAY_KEY_ID:'rzp_test_Fictional'}),{code:'SQL_LIVE_PAYMENT_CONFIGURATION_REQUIRED'});
  assert.throws(()=>renderProductionConfig({...env,ASAN_POSTGRES_CUTOVER:'disabled'}),{code:'SQL_PRODUCTION_CUTOVER_HELD'});
 });
 test('uploads opt in only on the exact existing service and private bucket with dedicated credentials',()=>{

@@ -4,21 +4,29 @@ import {createPaymentRecovery} from '../../persistence/postgres/paymentRecovery.
 import {createPaymentSupervisor} from './paymentSupervisor.js';
 import {productionCaptureAcl} from './productionCaptureAcl.js';
 
+import {productionPaymentMode} from './productionPaymentMode.js';
+
 // Prepare the live payment components before the HTTP server starts listening.
 // The caller mounts the raw-body webhook before JSON middleware and owns shutdown.
-export async function prepareLivePaymentStartup(pool, env, {fetchImpl, supervisorOptions} = {}) {
+export function validateLivePaymentConfiguration(env) {
  const keyId=env.ASAN_LIVE_RAZORPAY_KEY_ID;
  const keySecret=env.ASAN_LIVE_RAZORPAY_KEY_SECRET;
  const webhookSecret=env.ASAN_LIVE_RAZORPAY_WEBHOOK_SECRET;
  const expectedAccountId=env.ASAN_LIVE_RAZORPAY_ACCOUNT_ID;
  const database=env.ASAN_PRODUCTION_DATABASE;
- if(env.ASAN_LIVE_PAYMENTS!=='enabled'||!/^[a-z][a-z0-9_]{2,62}$/.test(database??'')||
+ if(productionPaymentMode(env)!=='live'||!/^rzp_live_[A-Za-z0-9]+$/.test(keyId??'')||
+   typeof keySecret!=='string'||!keySecret.trim()||/[\r\n]/.test(keySecret)||!/^[a-z][a-z0-9_]{2,62}$/.test(database??'')||
    database.endsWith('_stage')||!/^acc_[A-Za-z0-9]{1,80}$/.test(expectedAccountId??'')||
    typeof webhookSecret!=='string'||Buffer.byteLength(webhookSecret)<32||
    Buffer.byteLength(webhookSecret)>256||webhookSecret===keySecret){
-  throw new Error('Live payments require an explicit production database, merchant account and dedicated webhook secret');
+  throw Object.assign(new Error('Live payments require explicit matching credentials and merchant configuration'),{code:'SQL_LIVE_PAYMENT_CONFIGURATION_REQUIRED'});
  }
 
+ return {keyId,keySecret,webhookSecret,expectedAccountId,database};
+}
+
+export async function prepareLivePaymentStartup(pool, env, {fetchImpl, supervisorOptions} = {}) {
+ const {keyId,keySecret,webhookSecret,expectedAccountId,database}=validateLivePaymentConfiguration(env);
  const {rows:[state]}=await pool.query(`SELECT current_database() AS database,
   coalesce((SELECT ssl FROM pg_stat_ssl WHERE pid=pg_backend_pid()),false) AS tls,
   CASE WHEN to_regclass('asan_app.live_payment_webhook_inbox') IS NULL THEN false

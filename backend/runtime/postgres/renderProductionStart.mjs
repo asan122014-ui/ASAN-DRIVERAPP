@@ -4,6 +4,7 @@ import {renderProductionDatabase} from './renderProductionReadback.mjs';
 import {openRenderProductionRelay} from './renderProductionRelay.mjs';
 import {startProductionPostgres} from './runtime.js';
 import {productionPaymentMode} from './productionPaymentMode.js';
+import {validateLivePaymentConfiguration} from './livePaymentStartup.js';
 import {createStagingEmailAdapter} from './email.js';
 import {createParentRouteEstimator} from '../../services/postgresParentRoutes.js';
 import {postgresTripPhotoStorageFromEnvironment} from '../../services/postgresTripPhotoStorage.js';
@@ -47,7 +48,7 @@ export function renderProductionConfig(env=process.env){
  assertInstituteBridgeFeatureOff(env,{reviewedRenderDocuments:true});
  if(env.ASAN_POSTGRES_CUTOVER!=='enabled')throw fault('SQL_PRODUCTION_CUTOVER_HELD');
  schoolOfferReleaseMode(env); directSchoolOfferReleaseMode(env); // Assignment is available independently of checkout.
- if(productionPaymentMode(env)!=='disabled')throw fault('SQL_CP4_LIVE_PAYMENTS_HELD');
+ if(productionPaymentMode(env)==='live')validateLivePaymentConfiguration(env);
  if(!/^[0-9]{1,5}$/.test(env.PORT??'')||Number(env.PORT)<1||Number(env.PORT)>65535||
     env.ASAN_PRODUCTION_TRANSPORT!=='mtls-relay'||env.ASAN_PRODUCTION_DATABASE!=='asanrides_prod'||
     env.ASAN_TRIP_PHOTO_API_ORIGIN!==apiOrigin)throw fault('SQL_RENDER_RELEASE_CONFIGURATION_REQUIRED');
