@@ -21,10 +21,10 @@ export function websiteEnquiryEmail(enquiry, submittedAt = new Date()) {
   };
 }
 
-export async function sendWebsiteEnquiryEmail(message, idempotencyKey, { fetchEmail = fetch, apiKey = process.env.RESEND_API_KEY } = {}) {
+export async function sendWebsiteEnquiryEmail(message, idempotencyKey, { fetchEmail = fetch, apiKey = process.env.RESEND_API_KEY, signal } = {}) {
   if (!apiKey) throw Object.assign(new Error('EMAIL_NOT_CONFIGURED'), { retryable: true });
   const response = await fetchEmail('https://api.resend.com/emails', {
-    method: 'POST', signal: AbortSignal.timeout(20000),
+    method: 'POST', signal: signal ?? AbortSignal.timeout(20000),
     headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json', 'Idempotency-Key': idempotencyKey },
     body: JSON.stringify(message),
   });

@@ -11,6 +11,8 @@ import {assertInstituteBridgeFeatureOff} from './instituteBridgeLedger.js';
 import {parentNotificationWriteMode} from './parentNotificationWriteAcl.js';
 import {schoolOfferReleaseMode} from './schoolOfferRelease.js';
 import {planSchoolReview} from './schoolReviewStartup.js';
+import {planWebsiteEnquiries} from './websiteEnquiries.js';
+import {sendWebsiteEnquiryEmail} from '../../services/websiteEnquiryEmail.js';
 import {prepareDedicatedInstituteDocumentPool} from './instituteDocumentPool.review.js';
 
 
@@ -55,11 +57,13 @@ export function renderProductionConfig(env=process.env){
  const rejection=key(env,'ASAN_PRODUCTION_CAPTAIN_REJECTION_KEY');
  if(session.equals(otp)||session.equals(rejection)||otp.equals(rejection))throw fault('SQL_SEPARATE_AUTHENTICATION_KEYS_REQUIRED');
  const sender=required(env,'ASAN_PRODUCTION_EMAIL_FROM');
- const email=createStagingEmailAdapter({apiKey:required(env,'ASAN_PRODUCTION_RESEND_API_KEY'),from:sender});
+ const emailApiKey=required(env,'ASAN_PRODUCTION_RESEND_API_KEY');
+ const email=createStagingEmailAdapter({apiKey:emailApiKey,from:sender});
  const schoolReview=planSchoolReview(env,{email,from:sender});
+ const websiteEnquiries=planWebsiteEnquiries(env,{origins,send:(message,id,{signal}={})=>sendWebsiteEnquiryEmail(message,id,{apiKey:emailApiKey,signal})});
  const estimateRoute=createParentRouteEstimator({apiKey:required(env,'ASAN_PRODUCTION_MAPS_API_KEY')});
  return {
-  purpose:'production',deploymentTarget:'render',host:'0.0.0.0',port:Number(env.PORT),origins,database,paymentEnv:env,parentNotificationReads:true,parentNotificationWrites:parentNotificationWriteMode(env),schoolReview,
+  purpose:'production',deploymentTarget:'render',host:'0.0.0.0',port:Number(env.PORT),origins,database,paymentEnv:env,parentNotificationReads:true,parentNotificationWrites:parentNotificationWriteMode(env),schoolReview,websiteEnquiries,
   auth:{sessions:{secret:session},otp:{secret:otp,deliver:email.deliverOtp},
    parent:{securityEmailFrom:sender,accountActions:{estimateRoute}},driver:{rejectionSecret:rejection},...(schoolReview.enabled?{staff:{registrationReview:true}}:productionInstituteInviteOptions(env,{email,from:sender,origins}))},
   tracking:{productionEnabled:true,photoStorage:postgresTripPhotoStorageFromEnvironment(env)},

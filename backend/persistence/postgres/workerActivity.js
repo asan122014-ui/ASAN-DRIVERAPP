@@ -14,7 +14,7 @@ export function createWorkerActivity(pool,{emailConfig,now=()=>new Date()}={}){
   return tx(async c=>{
    await c.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',['postgres-activity-outbox']);
    await assertActivityOrigins(c);
-   const rows=(await c.query(`SELECT e.* FROM asan_app.admin_activity_events e JOIN asan_app.activity_event_origins p ON p.event_id=e."_id" AND p.origin='live' WHERE NOT EXISTS(SELECT 1 FROM asan_app.admin_email_outbox o WHERE o."_id"='activity-'||e."_id") ORDER BY e."occurredAt",e."_id" LIMIT $1 FOR UPDATE OF e SKIP LOCKED`,[batchSize])).rows;
+   const rows=(await c.query(`SELECT e.* FROM asan_app.admin_activity_events e JOIN asan_app.activity_event_origins p ON p.event_id=e."_id" AND p.origin='live' WHERE NOT EXISTS(SELECT 1 FROM asan_app.admin_email_outbox o WHERE o."_id"='activity-'||e."_id" OR (e.collection='websiteenquiries' AND e.operation='insert' AND o."_id"='website-enquiry-'||e."recordId")) ORDER BY e."occurredAt",e."_id" LIMIT $1 FOR UPDATE OF e SKIP LOCKED`,[batchSize])).rows;
    let queued=0;
    for(const e of rows){
     let body,status='pending';
