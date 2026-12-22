@@ -4,6 +4,7 @@ import {readFile} from 'node:fs/promises';
 import {createServer} from 'node:http';
 import {pathToFileURL} from 'node:url';
 import {startProductionPostgres} from '../runtime/postgres/runtime.js';
+import {instituteBridgeManifest,verifyInstituteBridgeHistory} from '../runtime/postgres/instituteBridgeLedger.js';
 import {assertWebsiteEnquiryAcl,planWebsiteEnquiries} from '../runtime/postgres/websiteEnquiries.js';
 import {enquiryEmailRecipients,enquiryEmailSender} from '../services/websiteEnquiryEmail.js';
 
@@ -26,14 +27,25 @@ test('production route, CORS, least-privilege SQL, durable mail, rollback and fo
  const saved=Object.fromEntries(['ASAN_POSTGRES_CUTOVER','RENDER','IS_PULL_REQUEST','PORT'].map(k=>[k,process.env[k]]));
  Object.assign(process.env,{ASAN_POSTGRES_CUTOVER:'enabled',RENDER:'true',IS_PULL_REQUEST:'false',PORT:'24672'});
  const pool={query:(q,args)=>db.query(q,args),connect:async()=>({...pool,release(){}}),end:async()=>{}};
- const sql=async(file)=>db.exec(await readFile(new URL('../persistence/postgres/migrations/'+file,import.meta.url),'utf8'));
+ const localize=sql=>sql.replace(/(current_database\(\)\s*<>\s*)'asanrides_prod'/g,"$1'template1'")
+  .replace(/ OR NOT coalesce\(\(SELECT ssl FROM pg_stat_ssl WHERE pid=pg_backend_pid\(\)\),false\)/g,'')
+  .replace(/ OR NOT EXISTS\(SELECT 1 FROM pg_stat_ssl WHERE pid=pg_backend_pid\(\) AND ssl\)/g,'');
  const send=async(message,key)=>{sent.push({message,key});return 'fixture-receipt';};
  try{
   assert.deepEqual(planWebsiteEnquiries({}),{enabled:false});
   assert.throws(()=>planWebsiteEnquiries(flags,{origins:['https://parent.asanrides.com'],send}),{code:'SQL_WEBSITE_ENQUIRY_CONFIGURATION_INVALID'});
-  await sql('001-operational-schema.sql');
-  await sql('004-worker-runtime.sql');
-  await db.exec('CREATE ROLE asanrides_prod_app NOLOGIN; GRANT USAGE ON SCHEMA asan_app TO asanrides_prod_app; SET ROLE asanrides_prod_app;');
+  const {instituteEnrollmentDocuments}=await instituteBridgeManifest();
+  await db.exec('CREATE ROLE asanrides_prod_app NOLOGIN;');
+  for(const [ordinal,name,digest] of instituteEnrollmentDocuments){
+   const sql=await readFile(new URL('../persistence/postgres/migrations/'+name+'.sql',import.meta.url),'utf8');
+   // Embedded PostgreSQL has no TLS listener or production database name.
+   // Only the location prerequisites are localized; execute all 17 schema bodies.
+   await db.exec(localize(sql));
+   if(ordinal===1)await db.exec('CREATE TABLE asan_app.runtime_migrations(ordinal integer PRIMARY KEY,name text NOT NULL,digest text NOT NULL)');
+   await db.query('INSERT INTO asan_app.runtime_migrations VALUES($1,$2,$3)',[ordinal,name,digest]);
+  }
+  assert.equal(await verifyInstituteBridgeHistory((await db.query('SELECT * FROM asan_app.runtime_migrations ORDER BY ordinal')).rows),'institute-enrollment-documents-17');
+  await db.exec('GRANT USAGE ON SCHEMA asan_app TO asanrides_prod_app; SET ROLE asanrides_prod_app;');
   await assert.rejects(assertWebsiteEnquiryAcl(pool),{code:'SQL_WEBSITE_ENQUIRY_ACL_REQUIRED'});
   await db.exec('RESET ROLE');
   for(const [table,ops] of Object.entries(grants))for(const [op,columns] of Object.entries(ops))

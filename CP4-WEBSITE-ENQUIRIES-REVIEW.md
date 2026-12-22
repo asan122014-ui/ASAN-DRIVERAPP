@@ -48,7 +48,9 @@ installed local PGlite entrypoint, run:
     node --test backend/tests/cp4WebsiteEnquiries.smoke.mjs backend/tests/websiteEnquiryEmail.test.js
 
 The production-runtime fixture constrains HTTP to loopback and uses actual
-PostgreSQL SQL via PGlite plus a fake provider. The fixture verifies the
+PostgreSQL SQL via PGlite plus a fake provider. It executes all 17 reviewed
+migration bodies, adapting only the RDS name and TLS preconditions to the
+embedded fixture, and checks the exact migration ledger. It verifies the
 accepted origin and browser preflight, rejected origin/input, both existing
 201 response contracts, atomic enquiry/notification/audit persistence,
 rollback if the outbox write fails, fixed email recipients, one delivery

@@ -35,6 +35,12 @@ const dummy=()=>{throw Error('No I/O allowed in this test');};
 
 test('exact Render configuration allows notifications, school review, and a split 4+1 pool; invitations and payments stay off',()=>{
  const config=renderProductionConfig(env);
+ assert.deepEqual(config.websiteEnquiries,{enabled:false});
+ const websiteEnv={...env,ASAN_PRODUCTION_WEBSITE_ENQUIRIES:'enabled'};
+ assert.throws(()=>renderProductionConfig(websiteEnv),{code:'SQL_WEBSITE_ENQUIRY_CONFIGURATION_INVALID'});
+ const website=renderProductionConfig({...websiteEnv,ASAN_PRODUCTION_ORIGINS:env.ASAN_PRODUCTION_ORIGINS+',https://asanrides.com'});
+ assert.equal(website.websiteEnquiries.enabled,true);
+ assert.equal(typeof website.websiteEnquiries.send,'function');
  assert.equal(config.parentNotificationReads,true);assert.equal(config.parentNotificationWrites,true);
  assert.deepEqual(config.schoolReview,{enabled:true,mailEnabled:false});
  assert.equal(config.auth.staff.registrationReview,true);assert.equal(config.auth.staff.invitations,undefined);
