@@ -63,7 +63,7 @@ export function createSchoolBookingsRouter(pool,{authenticate,routeEstimator,clo
    // The installed Parent app requires integer meters as well as kilometers.
    const distanceMeters=Math.round(Number(route.distanceKm)*1000);
    if(!Number.isSafeInteger(distanceMeters)||distanceMeters<=0)throw held('Verified driving distance is unavailable.');
-   return {distanceMeters,distanceKm:Number(route.distanceKm),durationMinutes:Number(route.durationMinutes),...(typeof route.distanceText==='string'?{distanceText:route.distanceText.slice(0,100)}:{}),...(typeof route.durationText==='string'?{durationText:route.durationText.slice(0,100)}:{})};
+   return {distanceMeters,distanceKm:Number(route.distanceKm),durationMinutes:Math.max(1,Math.round(Number(route.durationMinutes))),...(typeof route.distanceText==='string'?{distanceText:route.distanceText.slice(0,100)}:{}),...(typeof route.durationText==='string'?{durationText:route.durationText.slice(0,100)}:{})};
   }catch{controller.abort();throw held('Accurate driving distance is temporarily unavailable.');}finally{clearTimeout(timer);}
  }
  async function calculate(body){
