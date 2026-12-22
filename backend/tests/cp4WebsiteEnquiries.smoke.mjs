@@ -21,7 +21,7 @@ const grants={
 const parent={parentName:'Synthetic Guardian',phone:'9876500001',school:'Synthetic School <review>',area:'Synthetic Area',pickup:'Synthetic Pick',drop:'Synthetic Drop',vehicle:'van'};
 const driver={name:'Synthetic Captain',phone:'9876500002',area:'Synthetic Area',vehicleType:'auto',vehicleNumber:'TS00AA0000',experience:'3-5'};
 
-test('production route, CORS, least-privilege SQL, durable mail, rollback and forwarding-safe limit',async()=>{
+test('production route, CORS, least-privilege SQL, durable mail, rollback and contact isolation behind one peer',async()=>{
  const db=new PGlite(), sent=[], timers=[];
  let live;
  const saved=Object.fromEntries(['ASAN_POSTGRES_CUTOVER','RENDER','IS_PULL_REQUEST','PORT'].map(k=>[k,process.env[k]]));
@@ -100,8 +100,17 @@ test('production route, CORS, least-privilege SQL, durable mail, rollback and fo
   assert.deepEqual(activity,[{status:'pending'}]);assert.equal(out.length,2);
   for(const record of out){assert.equal(record.status,'sent');assert.deepEqual(record.message,{});}
   await db.exec('SET ROLE asanrides_prod_app;');
-  for(let i=0;i<6;i++)assert.equal((await post('parent',{...parent,phone:'bad'},origin,'198.51.100.'+(51+i))).status,400);
-  assert.equal((await post('driver',driver,origin,'198.51.100.99')).status,429);
+  const additional={...parent,phone:'9876500003'};
+  const badJson=await fetch(path('parent'),{method:'POST',headers:{origin,'content-type':'application/json'},body:'{broken'});
+  assert.equal(badJson.status,400);
+  for(let i=0;i<12;i++)assert.equal((await post('parent',{...parent,phone:'bad'},origin,'198.51.100.'+(51+i))).status,400);
+  for(let i=0;i<3;i++)assert.equal((await post('parent',additional)).status,201);
+  const denied=await post('driver',{...driver,phone:'+91 98765 00003'},origin,'198.51.100.99');
+  assert.equal(denied.status,429);assert.match(denied.headers.get('retry-after'),/^\d+$/);
+  // Same socket peer and forwarding header; an unrelated contact still succeeds.
+  assert.equal((await post('parent',{...parent,phone:'9876500004'},origin,'198.51.100.99')).status,201);
+  await db.exec('RESET ROLE');
+  assert.equal((await db.query("SELECT count(*)::int n FROM asan_app.websiteenquiries WHERE phone='9876500003'")).rows[0].n,3);
  }finally{
   await live?.close();await db.close();
   for(const [k,v] of Object.entries(saved))if(v===undefined)delete process.env[k];else process.env[k]=v;

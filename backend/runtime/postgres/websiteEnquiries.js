@@ -1,6 +1,7 @@
 import express from 'express';
 import {randomBytes,randomUUID} from 'node:crypto';
 import {createEnquiryRouter} from '../../routes/enquiryRoutes.js';
+import {createWebsiteEnquiryBudgets} from './websiteEnquiryBudgets.js';
 import {enquiryEmailRecipients,enquiryEmailSender,websiteEnquiryEmail} from '../../services/websiteEnquiryEmail.js';
 
 const prefix='website-enquiry-';
@@ -49,9 +50,9 @@ export function mountWebsiteEnquiries(app,pool,{now=()=>new Date()}={}){
  };
  const routes=express();
  routes.disable('x-powered-by');
- // Keep the direct peer limit until the Render ingress trust boundary is confirmed.
+ // SQL intake uses aggregate/contact budgets, never an unverified forwarding header.
  routes.set('trust proxy',false);
- routes.use(createEnquiryRouter({submit,trustForwardedFor:false}));
+ routes.use(createEnquiryRouter({submit,budget:createWebsiteEnquiryBudgets(),parseBody:express.json({limit:'64kb'})}));
  app.use('/api/enquiries',routes);
 }
 

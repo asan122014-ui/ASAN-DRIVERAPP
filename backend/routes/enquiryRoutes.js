@@ -2,14 +2,13 @@ import express from "express";
 import { rateLimit } from "express-rate-limit";
 import { createWebsiteEnquiry } from '../services/createWebsiteEnquiry.js';
 
-export function createEnquiryRouter({ submit = createWebsiteEnquiry, trustForwardedFor = true } = {}) {
+export function createEnquiryRouter({ submit = createWebsiteEnquiry, budget, parseBody = (_req, _res, next) => next() } = {}) {
 const router = express.Router();
-const enquiryLimiter = rateLimit({
+const enquiryLimiter = budget ? budget.beforeBody : rateLimit({
   windowMs: 15 * 60 * 1000,
   limit: 10,
   standardHeaders: "draft-8",
   legacyHeaders: false,
-  validate: { xForwardedForHeader: trustForwardedFor },
   message: { success: false, message: "Too many enquiries were submitted. Please wait and try again." },
 });
 
@@ -17,7 +16,7 @@ const text = (value, maxLength) => String(value || "").trim().replace(/\s+/g, " 
 const phone = (value) => String(value || "").replace(/\D/g, "").slice(-10);
 const invalid = (res, message) => res.status(400).json({ success: false, message });
 
-router.post("/parent", enquiryLimiter, async (req, res) => {
+router.post("/parent", enquiryLimiter, parseBody, async (req, res) => {
   try {
     const payload = {
       type: "parent",
@@ -33,6 +32,7 @@ router.post("/parent", enquiryLimiter, async (req, res) => {
     if (!/^[6-9]\d{9}$/.test(payload.phone)) return invalid(res, "Enter a valid 10-digit Indian mobile number.");
     if (!payload.school || !payload.area || !payload.pickupLocation || !payload.dropLocation) return invalid(res, "Complete all school and location details.");
     if (!["auto", "van", "either"].includes(payload.preferredTransport)) return invalid(res, "Select a preferred transport option.");
+    if (budget && !budget.allowContact(payload.phone, res)) return;
     const enquiry = await submit(payload);
     return res.status(201).json({ success: true, message: "Your parent enquiry was submitted successfully.", enquiryId: enquiry._id });
   } catch (error) {
@@ -41,7 +41,7 @@ router.post("/parent", enquiryLimiter, async (req, res) => {
   }
 });
 
-router.post("/driver", enquiryLimiter, async (req, res) => {
+router.post("/driver", enquiryLimiter, parseBody, async (req, res) => {
   try {
     const payload = {
       type: "driver",
@@ -58,6 +58,7 @@ router.post("/driver", enquiryLimiter, async (req, res) => {
     if (!["auto", "van"].includes(payload.vehicleType)) return invalid(res, "Select a vehicle type.");
     if (!/^[A-Z0-9-]{6,20}$/.test(payload.vehicleNumber)) return invalid(res, "Enter a valid vehicle number.");
     if (!["0-2", "3-5", "5-10", "10+"].includes(payload.experience)) return invalid(res, "Select driving experience.");
+    if (budget && !budget.allowContact(payload.phone, res)) return;
     const enquiry = await submit(payload);
     return res.status(201).json({ success: true, message: "Your driver enquiry was submitted successfully.", enquiryId: enquiry._id });
   } catch (error) {

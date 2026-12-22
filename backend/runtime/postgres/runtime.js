@@ -144,9 +144,10 @@ async function startConfiguredStaging(config,{openPool=openNativePool,verifyData
    app.use(payments.webhookPath,payments.webhook);
    supervisor=payments.supervisor;
   }
+  // The SQL form budgets requests before the form's own bounded JSON parser.
+  if(websiteEnquiryWorker)mountWebsiteEnquiries(app,pool);
   const sharedJson=express.json({limit:'64kb'});
   app.use((req,res,next)=>schoolOffers&&isSchoolOfferReleasePath(req.originalUrl)?next():sharedJson(req,res,next));
-  if(websiteEnquiryWorker)mountWebsiteEnquiries(app,pool);
   if(config.purpose==='fresh-app-staging'){
    const getRoutes=new Set(['/api/parent/me','/api/driver-auth/me','/api/admin-auth/me',
     '/api/admin/dashboard','/api/admin/analytics','/api/admin/drivers','/api/admin/logs',
