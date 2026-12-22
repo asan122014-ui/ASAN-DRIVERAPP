@@ -3,6 +3,7 @@ import {createMobileSessionHttp} from './authSessionHttp.js';
 import {mountPostgresAuthRoutes} from './authMount.js';
 import {createPostgresOtp} from './authOtp.js';
 import {createPostgresStaffAuth} from './staffAuth.js';
+import {mountAdminParentDirectory} from './adminParentDirectory.js';
 
 /** Build the guarded local composition from concrete SQL role/session services.
  * Constructors must be side-effect free and share the runtime's owned pool. */
@@ -19,6 +20,7 @@ export function preparePostgresAuth(pool,options,{createSessions,createParent,cr
   if([options.sessions.secret,options.otp.secret].some(key=>rejectionKey.equals(Buffer.from(key))))throw new TypeError('A separate Captain rejection key is required');
  }
  const staff=createPostgresStaffAuth(pool,{...options.staff,sessions,otp});
+ mountAdminParentDirectory(parent.profileRouter,pool,staff.requireAdmin);
  const withMobileSessions=(kind,roleRouter)=>{
   const router=createMobileSessionHttp({
    refresh:credential=>sessions.refreshSession({...credential,kind}),

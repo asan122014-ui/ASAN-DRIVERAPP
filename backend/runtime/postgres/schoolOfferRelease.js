@@ -1,4 +1,5 @@
 import {createSchoolOfferList} from '../../persistence/postgres/schoolOfferList.js';
+import {mountAdminDriverRequests} from '../../persistence/postgres/adminDriverRequests.js';
 import express from 'express';
 import {verifyInstituteBridgeHistory} from './instituteBridgeLedger.js';
 import {createSchoolOfferHttp} from '../../persistence/postgres/schoolOfferHttp.js';
@@ -32,6 +33,7 @@ export function parseLegacyDirectOfferAction(path){
  return match?{requestId:match[1],generation:1,action:match[2]}:null;
 }
 export function mountSchoolOfferRelease(app,pool,{sessions,clock,directSchoolOffers=false}={}){
+ if(directSchoolOffers)mountAdminDriverRequests(app,pool,{sessions,clock,productionEnabled:true});
  // Legacy clients cannot safely consume a redacted offer or submit its generation.
  // Return a real empty list when none is assigned; require the current app otherwise.
  const legacyList=createSchoolOfferList(pool,{productionEnabled:true,driverAuth:scopedDriver(sessions),clock,includeDetails:false,directSchoolOffers});
