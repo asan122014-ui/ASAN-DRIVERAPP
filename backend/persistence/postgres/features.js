@@ -1,3 +1,4 @@
+import {createProductionAnnouncementRouter} from './adminAnnouncementRoutes.js';
 import {mountCaptainScreenReads} from './captainScreenReads.js';
 import {mountCaptainFcmRegistration} from '../../runtime/postgres/captainFcm.js';
 import {mountParentNotificationActions} from './parentNotificationActions.js';
@@ -61,6 +62,7 @@ export function attachPostgresFeatures(app,pool,options={}){
   mountParentNotificationReads(app,pool,{sessions:auth.sessions});
   if(options.parentNotificationWrites===true)mountParentNotificationActions(app,pool,{sessions:auth.sessions});
  }
+ if(auth&&options.tracking?.productionEnabled===true)app.use('/api/admin/announcements',createProductionAnnouncementRouter(pool,{sessions:auth.sessions}));
  if(auth)auth.mount(app);
  return Object.freeze({simpleRecords,instituteRecords,adminRecords,workers,announcements,auth,finance,tracking,driverWorkspace});
 }
