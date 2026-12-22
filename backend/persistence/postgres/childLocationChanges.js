@@ -32,3 +32,50 @@ export function createAdminLocationChangesRouter(pool,{sessions}={}){
  }));
  return router;
 }
+
+const oid=value=>typeof value==='string'&&/^[a-f0-9]{24}$/.test(value);
+// The same history is consumed by Billing and the location-request status screen.
+// Return only the parent's own request metadata and receiptable payment fields.
+const parentColumns=[
+ '"_id"','"childId"','"childName"','"locationType"','status','reason','"decisionNote"','"decidedAt"',
+ '"proposedAddress"','"proposedSchoolAddress"','"proposedDurationMinutes"','"oldDistanceKm"','"newDistanceKm"',
+ '"addedDistanceKm"','"remainingServiceDays"','"extraDistanceDailyCharge"','"distanceChargeDue"','"platformFeeDue"',
+ '"oldMonthlyPrice"','"newMonthlyPrice"','"amountDue"','"driverAmountDue"','"waivedAmount"','"chargeWaivedAt"',
+ '"paidAt"','"appliedAt"','"createdAt"','"updatedAt"',
+ 'CASE WHEN status=\'completed\' AND "paidAt" IS NOT NULL AND "amountDue">0 THEN "paymentId" ELSE \'\' END AS "paymentId"'
+].join(',');
+
+/** Current Parent's own location-change history; no payment or approval mutation. */
+export function createParentLocationChangesRouter(pool,{sessions}={}){
+ if(typeof pool?.connect!=='function'||typeof sessions?.verifyAccess!=='function')throw TypeError('PostgreSQL pool and authenticated Parent sessions required');
+ const router=express.Router();
+ router.get('/children/:childId',async(req,res)=>{
+  res.set('Cache-Control','private, no-store');
+  const deny=(status,code,message)=>res.status(status).json({success:false,code,message});
+  const token=bearer(req);
+  if(!token)return deny(401,'SESSION_INVALID','Please sign in again.');
+  const childId=req.params.childId;
+  if(!oid(childId))return deny(400,'LOCATION_CHANGE_INVALID_CHILD','Invalid child ID.');
+  let c;
+  try{
+   c=await pool.connect();
+   await c.query('BEGIN ISOLATION LEVEL REPEATABLE READ');
+   const actor=await sessions.verifyAccess(token,{kind:'parent'},c);
+   const parentId=actor?.id,source=actor?.accountSource,tenant=actor?.instituteId??null;
+   if(!oid(parentId)||!['individual','institute'].includes(source)||(source==='institute'?!oid(tenant):tenant!==null))
+    throw error('This account is unavailable.',403,'LOCATION_CHANGE_PARENT_REQUIRED');
+   const child=(await c.query('SELECT "_id" FROM asan_app.children WHERE "_id"=$1 AND "parentId"=$2 AND "accountSource"=$3 AND "instituteId" IS NOT DISTINCT FROM $4::text AND "deletedAt" IS NULL AND "isActive"=true',[childId,parentId,source,tenant])).rows[0];
+   if(!child)throw error('Child not found.',404,'LOCATION_CHANGE_CHILD_NOT_FOUND');
+   const {rows}=await c.query('SELECT '+parentColumns+' FROM asan_app.childlocationchangerequests WHERE "childId"=$1 AND "parentId"=$2 ORDER BY "createdAt" DESC NULLS LAST,"_id" DESC LIMIT 501',[childId,parentId]);
+   if(rows.length>500)throw error('Too many location requests to display safely.',409,'LOCATION_CHANGE_HISTORY_LIMIT');
+   await c.query('COMMIT');
+   return res.json({success:true,data:rows,locationChangeWritesAvailable:false});
+  }catch(e){
+   if(c)await c.query('ROLLBACK').catch(()=>{});
+   const status=[400,401,403,404,409].includes(e?.status)?e.status:503;
+   const known=typeof e?.code==='string'&&/^(?:SESSION_|LOCATION_CHANGE_)[A-Z0-9_]+$/.test(e.code);
+   return deny(status,known?e.code:'LOCATION_CHANGE_UNAVAILABLE',status===503?'Unable to load location change history. Please retry.':known?e.message:'Unable to access location change history.');
+  }finally{c?.release();}
+ });
+ return router;
+}

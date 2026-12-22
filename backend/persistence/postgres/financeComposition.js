@@ -1,5 +1,5 @@
 import express from 'express';
-import {createAdminLocationChangesRouter} from './childLocationChanges.js';
+import {createAdminLocationChangesRouter,createParentLocationChangesRouter} from './childLocationChanges.js';
 import {createSchoolBookingsRouter} from './schoolBookings.js';
 import {createCommuteBookingsRouter} from './commuteBookings.js';
 import {createBookingCheckoutRouter} from './bookingCheckout.js';
@@ -70,7 +70,7 @@ export function preparePostgresFinance(pool,{auth,config,simpleRecords}){
   mountAt('/api/invoices',payouts.router,invoiceCheckout,billing.invoiceRouter);
   mountAt('/api/institute/finance',billing.instituteFinanceRouter);
   mountAt('/api/admin/billing',createBillingSettingsRouter(simpleRecords,sessions));
-  mountAt('/api/child-location-changes',createAdminLocationChangesRouter(pool,{sessions}));
+  mountAt('/api/child-location-changes',createParentLocationChangesRouter(pool,{sessions}),createAdminLocationChangesRouter(pool,{sessions}));
   app.locals.postgresFinance=true;
  }
  return Object.freeze({billing,payouts,checkout,invoiceCheckout,mount});
