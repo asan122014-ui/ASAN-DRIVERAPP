@@ -243,10 +243,15 @@ export function createBookingCheckout(pool,{sessions,authenticate=sessions?.veri
  const status=(token,bookingId)=>reconcile(token,bookingId);
  const verify=(token,bookingId,checkout)=>{if(!checkout)throw err('Payment confirmation is incomplete.',400,'CHECKOUT_INCOMPLETE');return reconcile(token,bookingId,checkout);};
  async function detail(token,bookingId){return owned(token,bookingId,async(client,{booking,payment})=>{
+  // This is an owned booking read; disclose only the assigned driver's display
+  // identity, never phone, coordinates, email, documents or arbitrary lookups.
+  const driver=booking.assignedDriverId?(await client.query(`SELECT "driverId",name FROM asan_app.drivers
+   WHERE "driverId"=$1 AND "accountSource"='individual' AND "instituteId" IS NULL AND "deletedAt" IS NULL LIMIT 1`,[booking.assignedDriverId])).rows[0]??null:null;
+
   const locationChanges=(await client.query('SELECT "locationType","oldDistanceKm","newDistanceKm","addedDistanceKm","remainingServiceDays","extraDistanceDailyCharge","distanceChargeDue","platformFeeDue","amountDue","newMonthlyPrice","paymentId","paidAt","appliedAt","proposedAddress" FROM asan_app.childlocationchangerequests WHERE "bookingId"=$1 AND "parentId"=$2 AND status=\'completed\' ORDER BY "appliedAt" ASC',[bookingId,booking.parentId])).rows;
   const first=locationChanges[0],distance=Number(payment?.routeSnapshot?.distanceKm??first?.oldDistanceKm??booking.route?.distanceKm??0);
   const quote=payment?.quoteSnapshot||(first&&Number(booking.quote?.totalMonthly)!==Number(payment?.amount)?quoteForDistance(distance,booking.quote?.vehicleType||'AUTO',booking.quote?.childCount||1,booking.quote?.workingDays||26,booking.quote?.pricingVersion||'legacy'):booking.quote);
-  return {booking,payment:bookingPaymentDetailView(booking,payment,{hideUnpaidReceipt:true}),monthlyRide:{distanceKm:distance,quote,amountPaid:payment?.status==='PAID'&&payment.paidAt?Number(payment.amount):0,paidAt:payment?.status==='PAID'?payment.paidAt||null:null,paymentId:payment?.status==='PAID'&&payment.paidAt?payment.paymentId||'':''},locationPayments:locationChanges.filter(c=>c.paymentId&&c.paidAt&&Number(c.amountDue)>0)};
+  return {booking,driver:driver?{driverId:driver.driverId,name:driver.name}:null,payment:bookingPaymentDetailView(booking,payment,{hideUnpaidReceipt:true}),monthlyRide:{distanceKm:distance,quote,amountPaid:payment?.status==='PAID'&&payment.paidAt?Number(payment.amount):0,paidAt:payment?.status==='PAID'?payment.paidAt||null:null,paymentId:payment?.status==='PAID'&&payment.paidAt?payment.paymentId||'':''},locationPayments:locationChanges.filter(c=>c.paymentId&&c.paidAt&&Number(c.amountDue)>0)};
  });}
  return Object.freeze({order,status,verify,detail,couponAccess,coupon});
 }
