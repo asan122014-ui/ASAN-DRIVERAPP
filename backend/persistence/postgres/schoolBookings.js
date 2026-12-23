@@ -14,7 +14,12 @@ const text=(value,max,label)=>{if(typeof value!=='string'||!value.trim()||value.
 const point=value=>{if(!value||typeof value!=='object'||Array.isArray(value)||!['lat','lng'].every(k=>(typeof value[k]==='number'||typeof value[k]==='string'&&value[k].trim())&&Number.isFinite(Number(value[k]))))throw problem('Pickup and drop-off map locations are required.');const p={lat:Number(value.lat),lng:Number(value.lng)};if(Math.abs(p.lat)>90||Math.abs(p.lng)>180)throw problem('Invalid route coordinates.');return p;};
 const paid=booking=>Boolean(booking.paidAt||booking.couponAppliedAt);
 const ended=(booking,date)=>booking.status==='expired'||booking.serviceEndsAt&&+new Date(booking.serviceEndsAt)<=+date;
-const dateValue=value=>{const date=new Date(value);if(!Number.isFinite(+date))throw problem('Enter a valid start date.');return date;};
+const dateValue=value=>{
+ if(typeof value!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(value)||value.startsWith('0000-'))throw problem('Choose a valid preferred start date.',400,'PREFERRED_START_DATE_REQUIRED');
+ const date=new Date(value+'T00:00:00.000Z');
+ if(!Number.isFinite(+date)||date.toISOString().slice(0,10)!==value)throw problem('Choose a valid preferred start date.',400,'PREFERRED_START_DATE_REQUIRED');
+ return date;
+};
 function normalizeChildren(body){
  const source=Array.isArray(body?.children)&&body.children.length?body.children:body?.child?[body.child]:[];
  if(!source.length||source.length>20)throw problem('Complete each child\'s name, age and school.');
@@ -103,12 +108,12 @@ export function createSchoolBookingsRouter(pool,{authenticate,routeEstimator,dir
   if(direct&&!directSchoolOffers)throw held('Direct driver requests are not enabled.');
   const target=direct&&typeof req.body.requestedDriverId==='string'?req.body.requestedDriverId.trim().toUpperCase():'';
   if(direct&&!isSchoolNomineeRef(target))throw problem('Enter a valid Captain ASAN ID.');
+  const startDate=dateValue(req.body?.startDate);
   const expiry=Number(new Date(req.body?.quote?.expiresAt));if(!Number.isFinite(expiry)||expiry<=+now())throw problem('This quote has expired. Please calculate a new quote.');
   const details=await calculate(req.body);
   if(req.body.quote.pricingVersion!==CURRENT_PRICING_VERSION||Number(req.body.quote.childCount)!==details.children.length||Math.round(Number(req.body.quote.totalMonthly)*100)!==Math.round(details.quote.totalMonthly*100))throw problem('Pricing has changed. Please calculate your monthly price again.',409);
-  const startDate=req.body?.startDate?dateValue(req.body.startDate):null;
   const data=await tx(req,async(c,p)=>{
-   const date=now(),start=startDate??date,end=monthEnd(start),others=(await c.query('SELECT * FROM asan_app.bookings WHERE "parentId"=$1 AND status=ANY($2::text[]) ORDER BY "_id" LIMIT 501 FOR UPDATE',[p._id,ongoing])).rows;
+   const date=now(),start=startDate,end=monthEnd(start),others=(await c.query('SELECT * FROM asan_app.bookings WHERE "parentId"=$1 AND status=ANY($2::text[]) ORDER BY "_id" LIMIT 501 FOR UPDATE',[p._id,ongoing])).rows;
    if(others.length>500)throw held('Too many ongoing bookings need review.');
    const overlapping=others.filter(item=>{if(ended(item,date))return false;const began=item.serviceStartsAt?new Date(item.serviceStartsAt):item.startDate?new Date(item.startDate):date;const ends=item.serviceEndsAt?new Date(item.serviceEndsAt):monthEnd(began);return !Number.isFinite(+began)||!Number.isFinite(+ends)||(+began<+end&&+start<+ends);});
    if(overlappingBookingChildren(details.children,overlapping).length)throw problem('These children already have a booking in progress for this period. Open that booking to continue.',409,'BOOKING_CHILD_OVERLAP');
