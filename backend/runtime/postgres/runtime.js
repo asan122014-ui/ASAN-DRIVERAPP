@@ -131,7 +131,7 @@ async function startConfiguredStaging(config,{openPool=openNativePool,verifyData
   const schoolOffers=config.purpose==='production'&&config.schoolOffers===true;
   const directSchoolOffers=schoolOffers&&config.directSchoolOffers===true;
   let directSchoolOfferLedger=false;
-  if(schoolOffers){const history=await assertSchoolOfferReleaseHistory(pool,{directSchoolOffers});directSchoolOfferLedger=history==='direct-school-offers-19';await assertSchoolOfferReleaseAcl(pool,{directMigrationPresent:directSchoolOfferLedger});if(directSchoolOffers)await assertDirectCreationAcl(pool);}
+  if(schoolOffers){const history=await assertSchoolOfferReleaseHistory(pool,{directSchoolOffers});directSchoolOfferLedger=['direct-school-offers-19','parent-child-deletion-20'].includes(history);await assertSchoolOfferReleaseAcl(pool,{directMigrationPresent:directSchoolOfferLedger});if(directSchoolOffers)await assertDirectCreationAcl(pool);}
   const payments=config.purpose==='production'&&config.paymentMode==='live'?await preparePayments(pool,config.paymentEnv):null;
   const app=express();app.disable('x-powered-by');app.set('trust proxy',false);
   app.use((req,res,next)=>{

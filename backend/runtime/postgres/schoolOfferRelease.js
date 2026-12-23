@@ -112,8 +112,8 @@ const required=Object.keys({...reads,...writes}).flatMap(table=>
 export async function assertSchoolOfferReleaseHistory(pool,{directSchoolOffers=false}={}){
  const {rows}=await pool.query('SELECT name,ordinal,digest FROM asan_app.runtime_migrations ORDER BY ordinal');
  const history=await verifyInstituteBridgeHistory(rows);
- if(!['school-offers-16','institute-enrollment-documents-17','website-enquiries-18','direct-school-offers-19'].includes(history))throw fault('SQL_SCHOOL_OFFERS_MIGRATION_REQUIRED');
- if(directSchoolOffers&&history!=='direct-school-offers-19')throw fault('SQL_DIRECT_SCHOOL_OFFERS_MIGRATION_REQUIRED');
+ if(!['school-offers-16','institute-enrollment-documents-17','website-enquiries-18','direct-school-offers-19','parent-child-deletion-20'].includes(history))throw fault('SQL_SCHOOL_OFFERS_MIGRATION_REQUIRED');
+ if(directSchoolOffers&&!['direct-school-offers-19','parent-child-deletion-20'].includes(history))throw fault('SQL_DIRECT_SCHOOL_OFFERS_MIGRATION_REQUIRED');
  return history;
 }
 export async function assertSchoolOfferReleaseAcl(pool,{directMigrationPresent=false}={}){

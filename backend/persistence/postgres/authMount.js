@@ -23,11 +23,12 @@ export function mountPostgresAuthRoutes(app, {
  const layers=path=>ingress?[ingress(path)]:[];
  const noStore=(_req,res,next)=>{res.set('Cache-Control','no-store');next();};
  for (const [path, router] of mounts) app.use(path, noStore, ...layers(path), router, held);
- // Older Parent web/native builds use the plural child-list URL. Route only
- // this GET to the existing owner-checked child router; do not alias writes
- // or other children routes (including the Captain route).
+ // Legacy Parent list and remove-profile URLs use the same owner-checked
+ // routes as /api/child. No add, edit or Captain routes are aliased.
  if(parentChildRouter)app.use('/api/children',(req,res,next)=>{
-  if(req.method!=='GET'||!/^\/parent\/[^/]+\/?$/.test(req.path))return next();
+  const list=req.method==='GET'&&/^\/parent\/[^/]+\/?$/.test(req.path);
+  const remove=req.method==='DELETE'&&/^\/[a-f0-9]{24}\/?$/.test(req.path);
+  if(!list&&!remove)return next();
   res.set('Cache-Control','private, no-store');
   return parentChildRouter(req,res,next);
  });

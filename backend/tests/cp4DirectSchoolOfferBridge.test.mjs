@@ -15,6 +15,7 @@ test('bridge boots either exact ledger; direct offers require explicitly enabled
  assert.equal(await assertSchoolOfferReleaseHistory({query:async()=>({rows:old})}), 'website-enquiries-18');
  await assert.rejects(assertSchoolOfferReleaseHistory({query:async()=>({rows:old})},{directSchoolOffers:true}),{code:'SQL_DIRECT_SCHOOL_OFFERS_MIGRATION_REQUIRED'});
  assert.equal(await assertSchoolOfferReleaseHistory({query:async()=>({rows:next})},{directSchoolOffers:true}),'direct-school-offers-19');
+ const childDelete=rows(m.parentChildDeletion);assert.equal(childDelete.length,20);assert.deepEqual(childDelete.slice(0,19),next);assert.equal(await verifyInstituteBridgeHistory(childDelete),'parent-child-deletion-20');assert.equal(await assertSchoolOfferReleaseHistory({query:async()=>({rows:childDelete})},{directSchoolOffers:true}),'parent-child-deletion-20');await assert.rejects(verifyInstituteBridgeHistory([...next,{...childDelete[19],digest:'0'.repeat(64)}]),{code:'SQL_STAGING_MIGRATION_DIGEST_MISMATCH'});
 });
 test('new ACL requires only existing grants plus direct issuance INSERT column; rejects missing grants',async()=>{
  let checks=[];const pool={query:async(_sql,[input])=>{checks=JSON.parse(input);return {rows:[{ready:true}]};}};

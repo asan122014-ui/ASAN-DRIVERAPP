@@ -92,7 +92,15 @@ export function createParentAccountActions(pool,{sessions,otp,estimateRoute,now=
   await c.query('UPDATE asan_app.trips SET "childName"=\'Deleted student\',route=NULL,"morningDrop"=CASE WHEN "morningDrop"->>\'publicId\' IS NOT NULL THEN jsonb_build_object(\'publicId\',"morningDrop"->>\'publicId\',\'expiresAt\',CURRENT_TIMESTAMP,\'uploadStatus\',\'uploaded\') ELSE NULL END,"afternoonPickup"=CASE WHEN "afternoonPickup"->>\'publicId\' IS NOT NULL THEN jsonb_build_object(\'publicId\',"afternoonPickup"->>\'publicId\',\'expiresAt\',CURRENT_TIMESTAMP,\'uploadStatus\',\'uploaded\') ELSE NULL END WHERE parent=$1 AND child=ANY($2::text[])',[parent._id,ids]);
   await c.query('UPDATE asan_app.childlocationchangerequests SET "parentName"=\'Deleted account\',"parentPhone"=\'\',"childName"=\'Deleted student\',reason=\'Account closed\',"proposedAddress"=\'\',"proposedCoordinates"=NULL,"proposedSchoolAddress"=\'\',"proposedSchoolCoordinates"=NULL,"nextQuote"=NULL WHERE "parentId"=$1 AND "childId"=ANY($2::text[])',[parent._id,ids]);
  }
- async function deleteChild(token,id){return parentTx(token,async c=>{const{row}=await parentScope(token,c,true);individual(row);const item=await child(c,row,id,true);await clearService(c,row,[item._id]);await scrubChildren(c,row,[item]);return{success:true,message:'Child profile removed; trip and payment history retained.'};});}
+ async function deleteChild(token,id){return parentTx(token,async c=>{
+  const{row,actor}=await parentScope(token,c,true);individual(row);idOf(id);
+  const result=await c.query('SELECT asan_app.remove_parent_child_profile($1,$2,$3) AS result',[row._id,actor.sid,id]);
+  const code=result.rows[0]?.result;
+  const errors={INVALID:['Invalid child ID.',400,'PARENT_ACCOUNT_ACTION_INVALID'],SESSION_INVALID:['Your session is no longer valid.',401,'SESSION_REVOKED'],INSTITUTE_MANAGED:['Your institute manages these transport records. Contact your coordinator.',403,'PARENT_INSTITUTE_MANAGED'],NOT_FOUND:['Child not found.',404,'PARENT_ACCOUNT_ACTION_INVALID'],ACTIVE_RIDE:['Finish the current ride first.',409,'PARENT_ACTIVE_RIDE'],ACTIVE_SERVICE:['End or resolve the current booking before changing these records.',409,'PARENT_ACTIVE_SERVICE'],OPEN_REQUEST:['Resolve the open ride request first.',409,'PARENT_OPEN_REQUEST'],FINANCE_REVIEW:['Resolve any outstanding payment or deposit first.',409,'PARENT_FINANCE_REVIEW'],LOCATION_REVIEW:['Resolve the open location change first.',409,'PARENT_LOCATION_REVIEW']};
+  if(code==='REMOVED')return{success:true,message:'Child profile removed; trip and payment history retained.'};
+  if(Object.hasOwn(errors,code))throw fail(...errors[code]);
+  throw fail('This account action is temporarily unavailable.',503,'PARENT_CHILD_DELETE_HOLD');
+ });}
  const deletionContext=(row,sid)=>({email:row.email.trim().toLowerCase(),purpose:'parent_close_account',subject:row._id,binding:JSON.stringify([row._id,row.email,Number(row.sessionVersion),sid])});
  async function sendDeleteOtp(token){const context=await parentTx(token,async c=>{const{row,actor}=await parentScope(token,c);individual(row);return deletionContext(row,actor.sid);});const result=await otp.issue(context);return{success:true,challengeId:result.challengeId,expiresIn:result.expiresInSeconds};}
  async function closeAccount(token,body){
