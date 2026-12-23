@@ -159,23 +159,17 @@ export function createSchoolBookingsRouter(pool,{authenticate,routeEstimator,dir
   const row=await booking(c,p._id,req.params.id);if(row.status==='cancelled')return {success:true,message:'Booking is already cancelled',data:row,removedChildIds:[]};
   if(!['awaiting_driver','driver_searching','awaiting_payment'].includes(row.status)||paid(row))throw problem('This booking can no longer be cancelled from the dashboard.',409);
   const request=(await c.query('SELECT * FROM asan_app.driverrequests WHERE "_id"=$1 AND "parentId"=$2 AND "bookingId"=$3 FOR UPDATE',[row.driverRequestId,p._id,row._id])).rows[0];if(!request||request.status!==(row.status==='awaiting_payment'?'Assigned':'Pending'))throw problem('The driver request status changed. Refresh the booking status.',409);
-  const payments=(await c.query('SELECT * FROM asan_app.bookingpayments WHERE "bookingId"=$1 AND "parentId"=$2 ORDER BY "_id" LIMIT 101 FOR UPDATE',[row._id,p._id])).rows;if(payments.length>100)throw held('Payment history needs review.');
+  const payments=(await c.query('SELECT * FROM asan_app.bookingpayments WHERE "bookingId"=$1 ORDER BY "_id" LIMIT 101 FOR UPDATE',[row._id])).rows;if(payments.length>100)throw held('Payment history needs review.');
   // Imported placeholders and terminal labels alone do not prove a provider
   // cannot still settle. Finance must attest the full order lineage first.
   if(payments.length||(await c.query('SELECT 1 FROM asan_app.booking_checkout_intents WHERE booking_id=$1 FOR SHARE',[row._id])).rows.length)throw problem('Payment status must be reconciled before cancellation.',409,'PAYMENT_RECONCILIATION_REQUIRED');
   if(row.paymentId&&!payments.some(payment=>payment._id===row.paymentId))throw problem('Payment reference needs review.',409);
   await c.query(`UPDATE asan_app.driverrequests SET status='Cancelled',"matchingStatus"='Exhausted',"currentOfferDriverIds"='[]'::jsonb,"offerExpiresAt"=NULL,"respondedAt"=$2,"rejectionReason"='Cancelled by parent',"updatedAt"=$2 WHERE "_id"=$1`,[request._id,now()]);
   const changed=(await c.query('UPDATE asan_app.bookings SET status=\'cancelled\',"updatedAt"=$2 WHERE "_id"=$1 RETURNING *',[row._id,now()])).rows[0];
-  const childIds=[...new Set([row.childId,...(Array.isArray(row.childIds)?row.childIds:[])].filter(validId))],removed=[];
-  for(const childId of childIds){
-   const child=(await c.query('SELECT * FROM asan_app.children WHERE "_id"=$1 AND "parentId"=$2 AND "accountSource"=\'individual\' AND "deletedAt" IS NULL AND "activeBookingId" IS NULL FOR UPDATE',[childId,p._id])).rows[0];if(!child)continue;
-   const shared=(await c.query('SELECT 1 FROM asan_app.bookings WHERE "parentId"=$1 AND "_id"<>$2 AND status=ANY($3::text[]) AND ("childId"=$4 OR "childIds" ? $4) LIMIT 1',[p._id,row._id,ongoing,childId])).rows.length;
-   const history=(await c.query('SELECT 1 FROM asan_app.trips WHERE child=$1 OR students ? $1 LIMIT 1',[childId])).rows.length||(await c.query('SELECT 1 FROM asan_app.invoices WHERE "childId"=$1 LIMIT 1',[childId])).rows.length;
-   if(shared||history)continue;
-   await c.query(`UPDATE asan_app.children SET "deletedAt"=$2,"isActive"=false,name='Deleted student',school='',grade='',location=NULL,"dropLocationCoords"=NULL,"pickupLocation"='',"dropoffLocation"='',"updatedAt"=$2 WHERE "_id"=$1`,[childId,now()]);removed.push(childId);
-  }
+  // Cancelling an unpaid request withdraws that request only. Saved children,
+  // past rides and payment records belong to separate explicit actions.
   await notice(c,p,row,'BOOKING_CANCELLED','Booking cancelled','Your ride booking has been cancelled.');
-  return {success:true,message:'Booking request cancelled',data:changed,removedChildIds:removed};
+  return {success:true,message:'Booking request cancelled',data:changed,removedChildIds:[]};
  }))));
  router.put('/mine/:id/retry-search',handler(async(req,res)=>res.json(await tx(req,async(c,p)=>{
   const row=await booking(c,p._id,req.params.id);if(row.status!=='awaiting_driver'||row.driverChoice!=='existing')throw problem('No eligible existing-driver request was found.',404);
