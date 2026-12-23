@@ -1,5 +1,5 @@
 import {createHash} from 'node:crypto';
-import {monthEnd} from '../../services/paymentRules.js';
+import {bookingServicePeriod} from '../../services/paymentRules.js';
 
 const mongoId = /^[0-9a-f]{24}$/;
 const key = (...parts) => createHash('sha256').update(JSON.stringify(parts)).digest('hex').slice(0,24);
@@ -14,8 +14,9 @@ function idsFor(booking) {
 
 export async function queueBookingNotice(client,{booking,kind,recipient,now,availableTokens,waived=false}) {
  const id=key(waived?'booking-waived':'booking-paid',booking._id,kind);
- const title=waived?(kind==='parent'?'Coupon applied':'Ride service activated'):(kind==='parent'?'Payment received':'Parent payment confirmed');
- const message=waived?'The monthly ride service is active. No payment was collected.':kind==='parent'?'Your monthly ride service is now active.':'The monthly ride service is active. Open your app for the booking details.';
+ const title=waived?(kind==='parent'?'Coupon applied':'Ride service confirmed'):(kind==='parent'?'Payment received':'Parent payment confirmed');
+ const scheduled=booking.startDate!=null&&+new Date(booking.startDate)>+now;
+ const message=scheduled?(waived?'Your monthly ride is confirmed for the selected start date. No payment was collected.':'The monthly ride payment is confirmed for the selected start date.'):waived?'The monthly ride service is active. No payment was collected.':kind==='parent'?'Your monthly ride service is now active.':'The monthly ride service is active. Open your app for the booking details.';
  const notificationKey=waived?'BOOKING_COUPON_APPLIED':'BOOKING_PAID',type=waived?'general':'payment_received';
  const meta={bookingId:booking._id};
  await client.query(
@@ -71,10 +72,11 @@ export function createBookingActivation({ensureBookingPayouts,restrictedCheckout
    if(source?.parentId!==parent._id||!['active','expired'].includes(source.status)||!source.serviceEndsAt||+new Date(source.serviceEndsAt)>+now)
     throw held('BOOKING_CHILD_ASSIGNMENT_REVIEW');
   }
-  const ends=monthEnd(now);
-  const active=(await client.query(`UPDATE asan_app.bookings SET "paymentId"=$1,"paidAt"=$2,"serviceStartsAt"=$2,
+  let period;try{period=bookingServicePeriod(booking,now);}catch{throw held('BOOKING_SERVICE_PERIOD_INVALID');}
+  if(+period.endsAt<=+now)throw held('BOOKING_SERVICE_PERIOD_ENDED');
+  const active=(await client.query(`UPDATE asan_app.bookings SET "paymentId"=$1,"paidAt"=$2,"serviceStartsAt"=$6,
       "serviceEndsAt"=$3,status='active',"updatedAt"=$2 WHERE "_id"=$4 AND "parentId"=$5 AND status='awaiting_payment'
-      AND "couponAppliedAt" IS NULL AND "paidAt" IS NULL RETURNING "_id"`,[payment._id,now,ends,booking._id,parent._id])).rows[0];
+      AND "couponAppliedAt" IS NULL AND "paidAt" IS NULL RETURNING "_id"`,[payment._id,now,period.endsAt,booking._id,parent._id,period.startsAt])).rows[0];
   if(!active)throw held();
   await client.query(`UPDATE asan_app.children SET "driverId"=$1,"activeBookingId"=$2,"updatedAt"=$3
     WHERE "_id"=ANY($4::text[]) AND "parentId"=$5`,[driver.driverId,booking._id,now,ids,parent._id]);
@@ -86,6 +88,6 @@ export function createBookingActivation({ensureBookingPayouts,restrictedCheckout
   if(payouts?.ids?.length!==2)throw held('BOOKING_PAYOUT_REVIEW');
   await queueBookingNotice(client,{booking,kind:'parent',recipient:parent._id,now,availableTokens:parent.fcmTokens});
   await queueBookingNotice(client,{booking,kind:'driver',recipient:driver.driverId,now,availableTokens:driver.fcmTokens});
-  return {bookingId:booking._id,status:'active',serviceEndsAt:ends};
+  return {bookingId:booking._id,status:'active',serviceStartsAt:period.startsAt,serviceEndsAt:period.endsAt};
  };
 }

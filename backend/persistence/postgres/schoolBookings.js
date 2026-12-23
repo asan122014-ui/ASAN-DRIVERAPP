@@ -109,6 +109,7 @@ export function createSchoolBookingsRouter(pool,{authenticate,routeEstimator,dir
   const target=direct&&typeof req.body.requestedDriverId==='string'?req.body.requestedDriverId.trim().toUpperCase():'';
   if(direct&&!isSchoolNomineeRef(target))throw problem('Enter a valid Captain ASAN ID.');
   const startDate=dateValue(req.body?.startDate);
+  if(+monthEnd(startDate)<=+now())throw problem("Choose a start date with a monthly service period that has not ended.",400,"BOOKING_SERVICE_PERIOD_ENDED");
   const expiry=Number(new Date(req.body?.quote?.expiresAt));if(!Number.isFinite(expiry)||expiry<=+now())throw problem('This quote has expired. Please calculate a new quote.');
   const details=await calculate(req.body);
   if(req.body.quote.pricingVersion!==CURRENT_PRICING_VERSION||Number(req.body.quote.childCount)!==details.children.length||Math.round(Number(req.body.quote.totalMonthly)*100)!==Math.round(details.quote.totalMonthly*100))throw problem('Pricing has changed. Please calculate your monthly price again.',409);

@@ -1,6 +1,6 @@
 import express from 'express';
 import {hasLifetimeParentCoupon,validParentCoupon} from '../../services/parentPaymentCoupon.js';
-import {monthEnd} from '../../services/paymentRules.js';
+import {monthEnd,bookingServicePeriod} from '../../services/paymentRules.js';
 import {queueBookingNotice} from './bookingActivation.js';
 import {createHash,randomBytes} from 'node:crypto';
 import {quoteForDistance} from '../../services/bookingPricing.js';
@@ -62,8 +62,14 @@ export function createBookingCheckout(pool,{sessions,authenticate=sessions?.veri
    return task(client,{actor,booking,payment,intent});
   });
  }
+ function servicePeriod(booking,date){
+  let period;try{period=bookingServicePeriod(booking,date);}catch{throw err('The selected service dates need review.',409,'BOOKING_SERVICE_PERIOD_INVALID');}
+  if(+period.endsAt<=+date)throw err('The selected monthly service period has ended. Cancel this unpaid request and book again with a new start date.',409,'BOOKING_SERVICE_PERIOD_ENDED');
+  return period;
+ }
  async function available(client,booking){
   if(booking.status!=='awaiting_payment'||!booking.assignedDriverId||booking.couponAppliedAt||booking.paidAt)throw err('Payment is available after the driver accepts.');
+  servicePeriod(booking,now());
   const driver=(await (restrictedCheckoutLocks?client.query('SELECT "_id" FROM asan_app.lock_checkout_booking_driver($1,$2)',[booking._id,booking.parentId]):client.query('SELECT "_id" FROM asan_app.active_drivers WHERE "driverId"=$1 AND status=\'approved\' AND "isActive"=true AND "accountSource"=\'individual\' AND "instituteId" IS NULL FOR SHARE',[booking.assignedDriverId]))).rows[0];
   if(!driver)throw err('The assigned driver is not currently eligible for this booking.');
   const ids=Array.isArray(booking.childIds)&&booking.childIds.length?booking.childIds:[booking.childId];
@@ -208,7 +214,7 @@ export function createBookingCheckout(pool,{sessions,authenticate=sessions?.veri
    const amount=await available(client,booking);
    if((await client.query('SELECT "_id" FROM asan_app.driverpayouts WHERE "bookingId"=$1 LIMIT 1',[bookingId])).rows.length)
     throw err('Existing payout history needs review.',409,'COUPON_PAYOUT_EXISTS');
-   const date=now(),paymentId=id(),driver=(await (restrictedCheckoutLocks?
+   const date=now(),period=servicePeriod(booking,date),paymentId=id(),driver=(await (restrictedCheckoutLocks?
     client.query('SELECT "driverId","fcmTokens" FROM asan_app.lock_checkout_booking_driver($1,$2)',[bookingId,actor._id]):
     client.query('SELECT "driverId","fcmTokens" FROM asan_app.active_drivers WHERE "driverId"=$1 AND status=\'approved\' AND "accountSource"=\'individual\' AND "instituteId" IS NULL',[booking.assignedDriverId]))).rows[0];
    const parent=(await client.query('SELECT "_id","driverId","driverIds","fcmTokens" FROM asan_app.parents WHERE "_id"=$1',[actor._id])).rows[0];
@@ -216,8 +222,13 @@ export function createBookingCheckout(pool,{sessions,authenticate=sessions?.veri
    await client.query(`INSERT INTO asan_app.bookingpayments("_id","bookingId","parentId","orderId",provider,"idempotencyKey",attempt,amount,currency,environment,status,"quoteSnapshot","routeSnapshot","createdAt","updatedAt")
     VALUES($1,$2,$3,$4,'coupon',$1,1,0,'INR',$5,'WAIVED',$6::jsonb,$7::jsonb,$8,$8)`,
     [paymentId,bookingId,actor._id,'coupon_'+paymentId,environment,JSON.stringify(booking.quote),JSON.stringify(booking.route),date]);
-   const updated=(await client.query('SELECT * FROM asan_app.apply_parent_booking_waiver($1,$2,$3,$4,$5)',[bookingId,actor._id,body.code.trim(),date,monthEnd(date)])).rows[0];
-   if(!updated)throw err('Booking changed. Please try again.');
+   // Keep the restricted waiver function's real application-time checks and
+   // monetary fields intact. Correct only the service dates in the same transaction.
+   const waived=(await client.query('SELECT * FROM asan_app.apply_parent_booking_waiver($1,$2,$3,$4,$5)',[bookingId,actor._id,body.code.trim(),date,monthEnd(date)])).rows[0];
+   if(!waived)throw err('Booking changed. Please try again.');
+   const updated=(await client.query(`UPDATE asan_app.bookings SET "serviceStartsAt"=$3,"serviceEndsAt"=$4 WHERE "_id"=$1 AND "parentId"=$2
+    AND status='active' AND "couponAppliedAt"=$5 AND "paidAt" IS NULL RETURNING *`,[bookingId,actor._id,period.startsAt,period.endsAt,date])).rows[0];
+   if(!updated)throw err('Booking service dates changed. Please try again.');
    const ids=Array.isArray(booking.childIds)&&booking.childIds.length?booking.childIds:[booking.childId];
    const linked=await client.query('UPDATE asan_app.children SET "driverId"=$1,"activeBookingId"=$2,"updatedAt"=$3 WHERE "_id"=ANY($4::text[]) AND "parentId"=$5 RETURNING "_id"',[driver.driverId,bookingId,date,ids,parent._id]);
    if(linked.rows.length!==ids.length)throw err('Booking children need review.');

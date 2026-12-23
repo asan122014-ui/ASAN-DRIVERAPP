@@ -31,3 +31,14 @@ export function monthEnd(start) {
   result.setUTCDate(Math.min(day, lastDay));
   return result;
 }
+
+// New requests always have a validated stored startDate. Legacy requests without
+// one retain the old payment-time convention; already paid rows are never changed.
+export function bookingServicePeriod(booking, paymentTime) {
+  const paymentDate = new Date(paymentTime);
+  const startsAt = booking?.startDate == null ? paymentDate : new Date(booking.startDate);
+  if (!Number.isFinite(+startsAt) || !Number.isFinite(+paymentDate)) throw new Error("Invalid booking service period");
+  const endsAt = monthEnd(startsAt);
+  if (!Number.isFinite(+endsAt) || +endsAt <= +startsAt) throw new Error("Invalid booking service period");
+  return { startsAt, endsAt };
+}
