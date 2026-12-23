@@ -127,6 +127,25 @@ export function createSchoolBookingsRouter(pool,{authenticate,routeEstimator,dir
   });
   res.status(201).json({success:true,message:direct?'Your offer is available to the selected Captain.':'Your request is in the institute review queue',data:{...data,targetDriverId:direct?target:null,offerSent:direct}});
  }));
+ // Return only verified driver labels connected to this authenticated parent's saved rides.
+ // Never accept caller-supplied driver or parent IDs for this lookup.
+ router.get('/saved-drivers',handler(async(req,res)=>{
+  const parentId=req.schoolActor.id;
+  const {rows}=await pool.query(`WITH saved_refs AS (
+   SELECT p."driverId" AS ref FROM asan_app.parents p WHERE p."_id"=$1
+   UNION SELECT jsonb_array_elements_text(CASE WHEN jsonb_typeof(p."driverIds")='array' THEN p."driverIds" ELSE '[]'::jsonb END) FROM asan_app.parents p WHERE p."_id"=$1
+   UNION SELECT b."assignedDriverId" FROM asan_app.bookings b WHERE b."parentId"=$1
+  ), issued_drivers AS (
+   SELECT i.driver_id FROM asan_app.school_offer_issuance i
+   JOIN asan_app.bookings b ON b."_id"=i.booking_id AND b."parentId"=i.parent_id AND b."requestedDriverId"=i.driver_ref
+   WHERE i.parent_id=$1 AND b."driverChoice"='existing'
+  )
+  SELECT d."driverId",d.name FROM asan_app.drivers d
+  WHERE d.status='approved' AND d."isActive"=true AND d."deletedAt" IS NULL AND d."accountSource"='individual' AND d."instituteId" IS NULL
+  AND (d."driverId" IN (SELECT ref FROM saved_refs WHERE ref IS NOT NULL AND ref<>'') OR d."_id" IN (SELECT driver_id FROM issued_drivers))
+  ORDER BY d."driverId" LIMIT 100`,[parentId]);
+  res.json({success:true,data:rows.map(({driverId,name})=>({driverId,name}))});
+ }));
  router.get('/mine',handler(async(req,res)=>{
   const limit=req.query.limit===undefined?50:Number(req.query.limit);if(!Number.isInteger(limit)||limit<1||limit>100)throw problem('Invalid page size.');
   const parentId=req.schoolActor.id,values=[parentId];let where='';
