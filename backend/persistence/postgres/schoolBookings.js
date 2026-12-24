@@ -80,11 +80,26 @@ export function createSchoolBookingsRouter(pool,{authenticate,routeEstimator,dir
   return {child:children[0],children,route,quote:{...pricing,expiresAt:new Date(+now()+900000).toISOString()}};
  }
  async function booking(c,parentId,bookingId){if(!validId(bookingId))throw problem('Invalid booking ID.',400);const row=(await c.query('SELECT * FROM asan_app.bookings WHERE "_id"=$1 AND "parentId"=$2 FOR UPDATE',[bookingId,parentId])).rows[0];if(!row)throw problem('Booking not found.',404);return row;}
+ // A ride opened from the saved-child card must use that one authenticated profile.
+ // Older clients omit this field and retain the existing booking path.
+ const selectedProfileId=body=>{
+  if(body?.selectedChildProfileId===undefined)return null;
+  if(!validId(body.selectedChildProfileId))throw problem('Choose a valid saved child.');
+  return body.selectedChildProfileId;
+ };
+ async function verifySelectedProfile(c,parentId,details,profileId,lock=false){
+  const row=(await c.query('SELECT "_id",name,age,school,status,"driverId","activeBookingId" FROM asan_app.children WHERE "_id"=$1 AND "parentId"=$2 AND "accountSource"=\'individual\' AND "instituteId" IS NULL AND "deletedAt" IS NULL AND "isActive"=true'+(lock?' FOR UPDATE':''),[profileId,parentId])).rows[0];
+  if(!row)throw problem('Saved child not found.',404);
+  const first=details.children[0];
+  if(row.name!==first.name||Number(row.age)!==first.age||row.school!==first.school)throw problem('Your saved child details changed. Return to Children and choose the profile again.',409,'BOOKING_CHILD_PROFILE_CHANGED');
+  if(row.activeBookingId||row.driverId||row.status==='onboard')throw problem('This child already has an assigned or active ride. Review the current booking on Home.',409,'BOOKING_CHILD_OVERLAP');
+ }
  async function childRecords(c,p,details,sourceId){
   const records=[];
   for(const item of details.children){
    let row=(await c.query(`SELECT * FROM asan_app.children WHERE "parentId"=$1 AND name=$2 AND age=$3 AND school=$4 AND "accountSource"='individual' AND "deletedAt" IS NULL AND "isActive"=true ORDER BY "_id" LIMIT 2 FOR UPDATE`,[p._id,item.name,item.age,item.school])).rows;
    if(row.length>1)throw problem('Duplicate saved child profiles need review.',409);row=row[0];
+   if(details.selectedChildProfileId&&records.length===0&&row?._id!==details.selectedChildProfileId)throw problem('The saved profile could not be matched. Choose the child again.',409,'BOOKING_CHILD_PROFILE_CHANGED');
    if(row?.activeBookingId&&row.activeBookingId!==sourceId)throw problem('This child already has an active paid ride.',409);
    const args=[row?._id??id(),p._id,item.name,item.age,item.school,item.grade,JSON.stringify(details.route.pickupCoordinates),JSON.stringify(details.route.dropoffCoordinates),details.route.pickupTime,details.route.schoolPickupTime,details.route.pickup,details.route.dropoff,Number(details.route.distanceKm),Number(details.route.durationMinutes)||0,now()];
    const saved=(await c.query(`INSERT INTO asan_app.children("_id","parentId",name,age,school,grade,location,"dropLocationCoords","pickupTime","eveningPickup","pickupLocation","dropoffLocation","routeDistance","estimatedDuration","createdAt","updatedAt") VALUES($1,$2,$3,$4,$5,$6,$7::jsonb,$8::jsonb,$9,$10,$11,$12,$13,$14,$15,$15) ON CONFLICT("_id") DO UPDATE SET name=EXCLUDED.name,age=EXCLUDED.age,school=EXCLUDED.school,grade=EXCLUDED.grade,location=EXCLUDED.location,"dropLocationCoords"=EXCLUDED."dropLocationCoords","pickupTime"=EXCLUDED."pickupTime","eveningPickup"=EXCLUDED."eveningPickup","pickupLocation"=EXCLUDED."pickupLocation","dropoffLocation"=EXCLUDED."dropoffLocation","routeDistance"=EXCLUDED."routeDistance","estimatedDuration"=EXCLUDED."estimatedDuration","updatedAt"=EXCLUDED."updatedAt" RETURNING *`,args)).rows[0];records.push(saved);
@@ -100,8 +115,15 @@ export function createSchoolBookingsRouter(pool,{authenticate,routeEstimator,dir
   await c.query(`INSERT INTO asan_app.notifications("_id",parent,"recipientType",title,message,type,"notificationKey",meta,"createdAt","updatedAt") VALUES($1,$2,'parent',$3,$4,'general',$5,$6::jsonb,$7,$7)`,[id(),p._id,title,message,key,JSON.stringify({bookingId:booking._id}),now()]);
  }
  router.post('/route-estimate',handler(async(req,res)=>{await budget(req.schoolActor.id,'road',12);res.json({success:true,data:await estimate(point(req.body?.pickupCoordinates),point(req.body?.dropoffCoordinates))});}));
- router.post('/quote',handler(async(req,res)=>{await budget(req.schoolActor.id,'road',12);res.json({success:true,data:await calculate(req.body)});}));
+ router.post('/quote',handler(async(req,res)=>{
+  const profileId=selectedProfileId(req.body);
+  await budget(req.schoolActor.id,'road',12);
+  const details=await calculate(req.body);
+  if(profileId){await verifySelectedProfile(pool,req.schoolActor.id,details,profileId);details.selectedChildProfileId=profileId;}
+  res.json({success:true,data:details});
+ }));
  router.post('/request',handler(async(req,res)=>{
+  const profileId=selectedProfileId(req.body);
   await budget(req.schoolActor.id,'create',6);await budget(req.schoolActor.id,'road',12);
   if(!['new','existing'].includes(req.body?.driverChoice))throw problem('Choose an existing or new driver.');
   const direct=req.body.driverChoice==='existing';
@@ -116,6 +138,11 @@ export function createSchoolBookingsRouter(pool,{authenticate,routeEstimator,dir
   const data=await tx(req,async(c,p)=>{
    const date=now(),start=startDate,end=monthEnd(start),others=(await c.query('SELECT * FROM asan_app.bookings WHERE "parentId"=$1 AND status=ANY($2::text[]) ORDER BY "_id" LIMIT 501 FOR UPDATE',[p._id,ongoing])).rows;
    if(others.length>500)throw held('Too many ongoing bookings need review.');
+   if(profileId){
+    await verifySelectedProfile(c,p._id,details,profileId,true);
+    if(others.some(item=>!ended(item,date)&&(item.childId===profileId||(Array.isArray(item.childIds)&&item.childIds.includes(profileId)))))throw problem('This child already has a booking in progress. Open that booking to continue.',409,'BOOKING_CHILD_OVERLAP');
+    details.selectedChildProfileId=profileId;
+   }
    const overlapping=others.filter(item=>{if(ended(item,date))return false;const began=item.serviceStartsAt?new Date(item.serviceStartsAt):item.startDate?new Date(item.startDate):date;const ends=item.serviceEndsAt?new Date(item.serviceEndsAt):monthEnd(began);return !Number.isFinite(+began)||!Number.isFinite(+ends)||(+began<+end&&+start<+ends);});
    if(overlappingBookingChildren(details.children,overlapping).length)throw problem('These children already have a booking in progress for this period. Open that booking to continue.',409,'BOOKING_CHILD_OVERLAP');
    if(!direct)return insertBooking(c,p,details,{startDate});
