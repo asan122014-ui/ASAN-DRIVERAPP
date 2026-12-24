@@ -47,6 +47,7 @@ try{
   [n5,p,null,'driver',false],[n6,p,deleted,'parent',false],[n7,p,otherChild,'parent',false]
  ])await db.query('INSERT INTO asan_app.notifications("_id",parent,child,"recipientType",title,message,read,driver) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)',[i,par,ch,kind,'Fixture title','Fixture message',read,kind==='driver'?'ASAN-FIXTURE':null]);
 
+ await db.query('UPDATE asan_app.notifications SET "notificationKey"=$2,meta=$3::jsonb WHERE "_id"=$1',[n1,'BOOKING_PAID',JSON.stringify({bookingId:'8'.repeat(24),invoiceId:'https://invalid.example',privateAddress:'Never expose',tripId:'7'.repeat(24)})]);
  const sessions=createPostgresAuthSessions(pool,{secret:Buffer.alloc(32,7)});
  const owner=await sessions.issueSession({kind:'parent',accountId:p});
  const other=await sessions.issueSession({kind:'parent',accountId:q});
@@ -54,7 +55,7 @@ try{
  // Exercise the effective PostgreSQL ACL locally; substitute only the fixture database's name.
  const acl={query:sql=>db.query(sql.replace("current_database()='asanrides_prod'","true"))};
  await db.exec('CREATE ROLE asanrides_prod_app NOLOGIN; GRANT USAGE ON SCHEMA asan_app TO asanrides_prod_app;');
- await db.exec('GRANT SELECT ("_id",parent,child,"recipientType",title,message,type,priority,read,"readAt","createdAt") ON asan_app.notifications TO asanrides_prod_app;');
+ await db.exec('GRANT SELECT ("_id",parent,child,"recipientType",title,message,type,priority,read,"readAt","createdAt","notificationKey",meta) ON asan_app.notifications TO asanrides_prod_app;');
  await db.exec('GRANT SELECT ("_id","parentId","accountSource","instituteId","deletedAt") ON asan_app.children TO asanrides_prod_app;');
  await db.exec('GRANT SELECT, UPDATE ("sessionVersion") ON asan_app.parents TO asanrides_prod_app;');
  await db.exec('GRANT SELECT, UPDATE (name) ON asan_app.institutes TO asanrides_prod_app;');
@@ -83,7 +84,7 @@ try{
  const one=await request(prefix+n1+'/read',200);
  assert.equal(retryCount,1);
  assert.equal(one.message,'Notification marked as read');assert.equal(one.data._id,n1);
- assert.equal(one.data.read,true);assert.ok(one.data.readAt);
+ assert.equal(one.data.read,true);assert.ok(one.data.readAt);assert.equal(one.data.notificationKey,'BOOKING_PAID');assert.deepEqual(one.data.meta,{bookingId:'8'.repeat(24),tripId:'7'.repeat(24)});
  const again=await request(prefix+n1+'/read',200);
  assert.equal(again.message,'Notification already read');assert.equal(again.data.readAt,one.data.readAt);
  assert.equal((await request(all+'&childId='+otherChild,200)).modifiedCount,1);

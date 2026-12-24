@@ -28,10 +28,10 @@ export function createInstituteEnrollment(database,{scope,transaction}){
   }
   return saveEntity(client,'institute_records',{...row,id:row?.id??randomUUID(),module,instituteName:institute.name,created:row?.created??new Date().toISOString().slice(0,10),data:{...row?.data,...data},coreLink:{model:{Drivers:'Driver',Parents:'Parent',Students:'Child'}[module],id:text(account._id)}});
  }
- async function notice(client,account,kind,title,message,child){
-  const notification=await saveEntity(client,'notifications',{...(kind==='driver'?{driver:account.driverId}:{parent:account._id}),recipientType:kind,child,title,message,type:'general',notificationKey:'INSTITUTE_ASSIGNMENT',meta:{instituteId:text(account.instituteId)}});
+ async function notice(client,account,kind,title,message,child,notificationKey='INSTITUTE_ASSIGNMENT'){
+  const notification=await saveEntity(client,'notifications',{...(kind==='driver'?{driver:account.driverId}:{parent:account._id}),recipientType:kind,child,title,message,type:'general',notificationKey,meta:{instituteId:text(account.instituteId)}});
   const tokens=[...new Set((account.fcmTokens??[]).filter(Boolean))];
-  if(tokens.length)await saveEntity(client,'pushdeliveries',{recipientType:kind,tokens,notification:{title,body:message},data:{type:'general',notificationId:text(notification._id),notificationKey:'INSTITUTE_ASSIGNMENT'}});
+  if(tokens.length)await saveEntity(client,'pushdeliveries',{recipientType:kind,tokens,notification:{title,body:message},data:{type:'general',notificationId:text(notification._id),notificationKey}});
  }
  async function feeInvoice(client,child){
   if(!child.driverId||!child.assignedRouteName||child.monthlyTransportFee==null)return null;
@@ -72,10 +72,13 @@ export function createInstituteEnrollment(database,{scope,transaction}){
   const ids=[...new Set(current.map(item=>item.driverId).filter(Boolean))];await saveEntity(client,'parents',{...parent,driverIds:ids,driverId:ids[0]??null});
   await client.query(`UPDATE asan_app.institute_records SET data=jsonb_set(data,'{Student}',$1::jsonb),"updatedAt"=CURRENT_TIMESTAMP WHERE module='Parents' AND "instituteName"=$2 AND "coreLink"->>'id'=$3`,[JSON.stringify(current.map(item=>item.name).join(', ')),institute.name,parent._id]);
   await operational(client,'Students',child,{'Student name':child.name,Class:child.grade,'Student ID':row.reference,'Admission number':row.reference,'Parent name':parent.name,'Parent phone':parent.phone,'Parent email':parent.email,'Pickup point':pickupAddress,'Pickup point coordinates':pickupPoint,'Drop point':institute.location.address,'Driver assigned':driver?.name??'','ASAN ID':driver?.driverId??'','Assigned route':routeName??'','Assigned vehicle':child.assignedVehicleNumber,'Monthly fee':child.monthlyTransportFee,'Pickup mode':child.pickupMode,'Pickup stop':child.pickupStopName,'Pickup stop ID':child.pickupStopId,'Pickup time':pickupTime,'Dropoff time':row.dropoffTime,'Transportation status':'Active'},institute);
-  const changed=!previous||previous.driverId!==child.driverId||previous.pickupStopId!==child.pickupStopId||previous.pickupMode!==child.pickupMode||Number(previous.monthlyTransportFee)!==Number(child.monthlyTransportFee)||previous.assignedRouteName!==child.assignedRouteName;
+  const changed=!previous||previous.driverId!==child.driverId||previous.pickupStopId!==child.pickupStopId||previous.pickupMode!==child.pickupMode||(previous.monthlyTransportFee??null)!==(child.monthlyTransportFee??null)||previous.assignedRouteName!==child.assignedRouteName||previous.pickupTime!==child.pickupTime||previous.eveningPickup!==child.eveningPickup;
   await client.query(`UPDATE asan_app.institute_records SET data=data||$1::jsonb WHERE module='Students' AND "instituteName"=$2 AND "coreLink"->>'id'=$3`,[JSON.stringify({'School return time':row.dropoffTime,'Transport fee':child.monthlyTransportFee==null?'':`₹${Number(child.monthlyTransportFee).toLocaleString('en-IN')} / month`,'Payment status':invoice?.status??'Not billed'}),institute.name,text(child._id)]);
   if(changed){
-   await notice(client,{...parent,instituteId:institute._id},'parent','Institute transport updated',`${institute.name} updated ${child.name}'s transport assignment.`,child._id);
+   const event=child.assignedRouteName&&!previous?.assignedRouteName?'ROUTE_CREATED':oldDriver&&child.driverId&&oldDriver!==child.driverId?'DRIVER_CHANGED':!oldDriver&&child.driverId?'DRIVER_ASSIGNED':previous?.assignedRouteName!==child.assignedRouteName||previous?.pickupTime!==child.pickupTime||previous?.eveningPickup!==child.eveningPickup||previous?.pickupStopId!==child.pickupStopId?'ROUTE_UPDATED':'INSTITUTE_ASSIGNMENT';
+   const title={ROUTE_CREATED:'Route Created',DRIVER_CHANGED:'Driver Changed',DRIVER_ASSIGNED:'Driver Assigned',ROUTE_UPDATED:'Route Updated',INSTITUTE_ASSIGNMENT:'Transport Assignment Updated'}[event];
+   const message=`${institute.name} updated ${child.name}'s transport assignment.${child.assignedRouteName?' Route: '+child.assignedRouteName+'.':''}${driver?' Driver: '+driver.name+' ('+driver.driverId+').':''}${child.pickupTime?' Pickup from home: '+child.pickupTime+'.':''}${child.eveningPickup?' School pickup: '+child.eveningPickup+'.':''}`;
+   await notice(client,{...parent,instituteId:institute._id},'parent',title,message,child._id,event);
    if(driver)await notice(client,driver,'driver','Institute student assigned',`${institute.name} assigned ${child.name} to your route. Open the app for pickup details.`,child._id);
    if(oldDriver&&oldDriver!==driver?.driverId){const old=(await client.query('SELECT * FROM asan_app.active_drivers WHERE "driverId"=$1 AND "instituteId"=$2',[oldDriver,institute._id])).rows[0];if(old)await notice(client,old,'driver','Institute assignment changed',`${child.name} is no longer assigned to you.`,child._id);}
   }

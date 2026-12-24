@@ -1,6 +1,7 @@
 import {randomUUID} from 'node:crypto';
 import {initializeApp,getApps,cert} from 'firebase-admin/app';
 import {getMessaging} from 'firebase-admin/messaging';
+import {parentPushPreview} from './parentPushMessages.js';
 
 const HOLD=()=>Object.assign(Error('SQL_PARENT_FCM_CONFIGURATION_INVALID'),{code:'SQL_PARENT_FCM_CONFIGURATION_INVALID'});
 const expectedProject='asan-app-4b7ea';
@@ -23,18 +24,21 @@ export async function verifyParentFcmBoundary(pool){
  AND f.prosecdef AND pg_get_userbyid(f.proowner)='postgres' AND f.proconfig=ARRAY['search_path=pg_catalog, pg_temp']
  AND has_function_privilege(current_user,f.oid,'EXECUTE') AND NOT EXISTS(SELECT 1 FROM aclexplode(f.proacl) WHERE grantee=0 AND privilege_type='EXECUTE')`);
  if(row?.n!==2)throw HOLD();
+ const {rows:[acl]}=await pool.query(`SELECT has_column_privilege(current_user,'asan_app.notifications','notificationKey','SELECT') AS ready`);
+ if(acl?.ready!==true)throw HOLD();
 }
 export function createParentFcmSupervisor(pool,{since,send,clock=()=>new Date(),timeoutMs=20000,intervalMs=5000,onError=()=>{}}){
  if(typeof pool?.query!=='function'||typeof send!=='function'||!Number.isFinite(+since)||!Number.isSafeInteger(timeoutMs)||timeoutMs<1||timeoutMs>20000||!Number.isSafeInteger(intervalMs)||intervalMs<1000)throw HOLD();
  let closed=false,timer,active;
  async function runOnce(){
   const lease=randomUUID();
-  const {rows:[job]}=await pool.query('SELECT * FROM asan_app.claim_parent_fcm_notice($1,$2)',[since,lease]);
+  const {rows:[job]}=await pool.query(`SELECT j.*,n."notificationKey" AS notification_key FROM asan_app.claim_parent_fcm_notice($1,$2) j LEFT JOIN asan_app.notifications n ON n."_id"=j.notice_id AND n."recipientType"='parent'`,[since,lease]);
   if(!job)return false;
   let status='uncertain',deadline;
   try{
    if(!/^[a-f0-9]{24}$/.test(job.notice_id)||!Array.isArray(job.tokens)||!job.tokens.length||job.tokens.length>20||job.tokens.some(t=>typeof t!=='string'||!t||t.length>4096||/\s/.test(t)))throw HOLD();
-   const request={tokens:job.tokens,notification:{title:'ASAN Rides',body:'You have a new ride or account update. Open ASAN Rides to view it.'},data:{notificationId:job.notice_id,type:'general',recipientType:'parent'},android:{priority:'high'}};
+   const preview=parentPushPreview(job.notification_key);
+   const request={tokens:job.tokens,notification:{title:preview.title,body:preview.body},data:{notificationId:job.notice_id,type:preview.type,recipientType:'parent'},android:{priority:'high',notification:{visibility:'private',channelId:'default',priority:preview.type==='emergency'?'max':'default'}},webpush:{fcmOptions:{link:'https://parent.asanrides.com/notification/'+job.notice_id}}};
    const result=await Promise.race([Promise.resolve().then(()=>send(request)),new Promise((_,reject)=>{deadline=setTimeout(()=>reject(Error('PUSH_OUTCOME_UNKNOWN')),timeoutMs);deadline.unref?.();})]);
    if(Array.isArray(result?.responses)&&result.responses.length===job.tokens.length&&result.responses.every(r=>typeof r?.success==='boolean'))status=result.responses.some(r=>r.success)?'done':'failed';
   }catch{}finally{clearTimeout(deadline);}

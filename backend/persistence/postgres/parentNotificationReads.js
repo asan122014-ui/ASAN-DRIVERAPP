@@ -1,6 +1,9 @@
 const oid = value => typeof value === 'string' && /^[a-f0-9]{24}$/.test(value);
 export const parentNotificationVisibility = "n.parent=$1 AND n.\"recipientType\"='parent' AND (n.child IS NULL OR EXISTS (SELECT 1 FROM asan_app.children c WHERE c.\"_id\"=n.child AND c.\"parentId\"=$1 AND c.\"accountSource\"=$2 AND c.\"instituteId\" IS NOT DISTINCT FROM $3::text AND c.\"deletedAt\" IS NULL))";
-const listSQL = 'SELECT n."_id",n.title,n.message,n.type,n.priority,n.read,n."readAt",n."createdAt" FROM asan_app.notifications n WHERE '+parentNotificationVisibility+' ORDER BY n."createdAt" DESC NULLS LAST,n."_id" DESC LIMIT 50';
+// Only allowlisted, correctly shaped references leave the owner-scoped notification API.
+const referenceKeys=['bookingId','invoiceId','tripId','requestId'];
+export const parentNoticeFields=`n."_id",n.title,n.message,n.type,n.priority,n.read,n."readAt",n."createdAt",n."notificationKey",jsonb_strip_nulls(jsonb_build_object(${referenceKeys.map(key=>`'${key}',CASE WHEN n.meta->>'${key}' ~ '^[a-f0-9]{24}$' THEN n.meta->>'${key}' END`).join(',')})) AS meta`;
+const listSQL = 'SELECT '+parentNoticeFields+' FROM asan_app.notifications n WHERE '+parentNotificationVisibility+' ORDER BY n."createdAt" DESC NULLS LAST,n."_id" DESC LIMIT 50';
 const countSQL = 'SELECT count(*)::bigint AS unread FROM asan_app.notifications n WHERE '+parentNotificationVisibility+' AND n.read IS NOT TRUE';
 
 export function parseParentNotificationPath(path) {

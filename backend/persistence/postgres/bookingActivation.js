@@ -14,7 +14,7 @@ function idsFor(booking) {
 
 export async function queueBookingNotice(client,{booking,kind,recipient,now,availableTokens,waived=false}) {
  const id=key(waived?'booking-waived':'booking-paid',booking._id,kind);
- const title=waived?(kind==='parent'?'Coupon applied':'Ride service confirmed'):(kind==='parent'?'Payment received':'Parent payment confirmed');
+ const title=waived?(kind==='parent'?'Coupon Applied':'Ride service confirmed'):(kind==='parent'?'Payment Successful':'Parent payment confirmed');
  const scheduled=booking.startDate!=null&&+new Date(booking.startDate)>+now;
  const message=scheduled?(waived?'Your monthly ride is confirmed for the selected start date. No payment was collected.':'The monthly ride payment is confirmed for the selected start date.'):waived?'The monthly ride service is active. No payment was collected.':kind==='parent'?'Your monthly ride service is now active.':'The monthly ride service is active. Open your app for the booking details.';
  const notificationKey=waived?'BOOKING_COUPON_APPLIED':'BOOKING_PAID',type=waived?'general':'payment_received';

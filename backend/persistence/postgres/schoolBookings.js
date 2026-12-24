@@ -145,7 +145,7 @@ export function createSchoolBookingsRouter(pool,{authenticate,routeEstimator,dir
    }
    const overlapping=others.filter(item=>{if(ended(item,date))return false;const began=item.serviceStartsAt?new Date(item.serviceStartsAt):item.startDate?new Date(item.startDate):date;const ends=item.serviceEndsAt?new Date(item.serviceEndsAt):monthEnd(began);return !Number.isFinite(+began)||!Number.isFinite(+ends)||(+began<+end&&+start<+ends);});
    if(overlappingBookingChildren(details.children,overlapping).length)throw problem('These children already have a booking in progress for this period. Open that booking to continue.',409,'BOOKING_CHILD_OVERLAP');
-   if(!direct)return insertBooking(c,p,details,{startDate});
+   if(!direct){const result=await insertBooking(c,p,details,{startDate});await notice(c,p,result.booking,'BOOKING_REQUEST_SUBMITTED','Ride Request Sent','Your school ride request has been received. We will notify you when a driver is assigned.');return result;}
    const {booking,request}=await insertBooking(c,p,details,{startDate,driverId:target,status:'awaiting_driver'});
    const assigned=(await c.query('SELECT "_id","driverId" FROM asan_app.drivers WHERE "driverId"=$1 AND "vehicleType"=$2 AND status=\'approved\' AND "isActive" AND "deletedAt" IS NULL AND "accountSource"=\'individual\' AND "instituteId" IS NULL FOR SHARE',[target,details.quote.vehicleType.toLowerCase()])).rows;
    if(assigned.length!==1)throw problem('This ASAN ID is not available for this vehicle type.',409,'DIRECT_DRIVER_UNAVAILABLE');
@@ -156,6 +156,7 @@ export function createSchoolBookingsRouter(pool,{authenticate,routeEstimator,dir
    if(proof.length!==1)throw held('Could not issue the direct offer.');
    const offered=(await c.query('UPDATE asan_app.driverrequests SET "matchingStatus"=\'Offered\',"currentOfferDriverIds"=$2::jsonb,"offeredDriverIds"=$2::jsonb,"offerExpiresAt"=$3,"updatedAt"=$4 WHERE "_id"=$1 RETURNING *',[request._id,JSON.stringify([target]),expiresAt,issuedAt])).rows[0];
    if(!offered)throw held('Could not issue the direct offer.');
+   await notice(c,p,booking,'BOOKING_REQUEST_SUBMITTED','Ride Request Sent','Your school ride request has been sent to your selected driver. We will notify you when they respond.');
    return {booking,request:offered};
   });
   res.status(201).json({success:true,message:direct?'Your offer is available to the selected Captain.':'Your request is in the institute review queue',data:{...data,targetDriverId:direct?target:null,offerSent:direct}});

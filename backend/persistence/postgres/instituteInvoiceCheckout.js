@@ -103,7 +103,7 @@ export function createInstituteInvoiceCheckoutRouter(pool,{sessions,gateway,keyI
    for(const [kind,recipient] of [['parent',invoice.parentId],['driver',driver.driverId]]){
     const noticeId=hash(['invoice-paid-notice',intent.intent_id,kind]).slice(0,24);
     await c.query('INSERT INTO asan_app.notifications ("_id",parent,driver,child,"recipientType","notificationKey",title,message,type,meta,"createdAt","updatedAt") VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb,$11,$11) ON CONFLICT ("_id") DO NOTHING',
-     [noticeId,kind==='parent'?recipient:null,kind==='driver'?recipient:null,invoice.childId,kind,'INSTITUTE_INVOICE_PAID','Institute payment confirmed','Your institute transport payment is confirmed. Open Payments for the invoice.','payment_received',JSON.stringify({invoiceId,instituteId:invoice.instituteId}),date]);
+     [noticeId,kind==='parent'?recipient:null,kind==='driver'?recipient:null,invoice.childId,kind,'INSTITUTE_INVOICE_PAID',kind==='parent'?'Payment Successful':'Institute payment confirmed','Your institute transport payment is confirmed. Open Payments for the invoice.','payment_received',JSON.stringify({invoiceId,instituteId:invoice.instituteId}),date]);
    }
    return {paid:true,invoice:publicInvoice(updated)};
   });
@@ -211,7 +211,7 @@ export function createInstituteInvoiceCheckoutRouter(pool,{sessions,gateway,keyI
    for(const [kind,recipient] of [['parent',invoice.parentId],['driver',driver.driverId]]){
     const noticeId=hash(['invoice-waived-notice',invoiceId,kind]).slice(0,24);
     await c.query('INSERT INTO asan_app.notifications ("_id",parent,driver,child,"recipientType","notificationKey",title,message,type,meta,"createdAt","updatedAt") VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb,$11,$11)',
-     [noticeId,kind==='parent'?recipient:null,kind==='driver'?recipient:null,invoice.childId,kind,'INSTITUTE_INVOICE_COUPON_APPLIED','Invoice waived','The invoice was waived. No payment was collected.','general',JSON.stringify({invoiceId,instituteId:invoice.instituteId}),date]);
+     [noticeId,kind==='parent'?recipient:null,kind==='driver'?recipient:null,invoice.childId,kind,'INSTITUTE_INVOICE_COUPON_APPLIED',kind==='parent'?'Coupon Applied':'Invoice waived','The invoice was waived. No payment was collected.','general',JSON.stringify({invoiceId,instituteId:invoice.instituteId}),date]);
    }
    return {waived:true,invoice:publicInvoice(updated)};
   });

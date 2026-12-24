@@ -1,6 +1,6 @@
 const role='asanrides_prod_app';
 const tables=Object.freeze({
- notifications:['_id','parent','child','recipientType','title','message','type','priority','read','readAt','createdAt'],
+ notifications:['_id','parent','child','recipientType','title','message','type','priority','read','readAt','createdAt','notificationKey','meta'],
  trips:['_id','tracking_run_id','driverId','parent','child','tripType','status','pickupStatus','pickupTime','dropStatus','dropTime','childName','route','routeDistanceKm','amount','paymentReceived','paymentMethod','paymentReceivedAt','startTime','endTime','duration','createdAt','updatedAt','instituteId','instituteRouteName'],
  children:['_id','parentId','name','status','school','grade','instituteId','accountSource','deletedAt'],
  parents:['_id','name','instituteId','accountSource'],

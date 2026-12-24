@@ -2,6 +2,7 @@ import express from 'express';
 import multer from 'multer';
 import {randomBytes} from 'node:crypto';
 import {effectivePickupMode} from '../../institute/pickupPolicy.js';
+import {queueParentTripNotice} from './parentTripNotices.js';
 
 const ID=/^[a-f0-9]{24}$/,types=new Set(['morning','afternoon']),maxRoster=200;
 const fail=(message,status=409,code='INSTITUTE_DUTY_HOLD')=>Object.assign(new Error(message),{status,code});
@@ -84,7 +85,9 @@ export function createPostgresInstituteDutyTrips(pool,{sessions,authenticate=ses
   for(const child of children){const morning=type==='morning';await c.query(`INSERT INTO asan_app.trips("_id","instituteId","instituteRouteName","instituteDriverName","instituteVehicleNumber","driverId",parent,child,"tripType",status,"pickupStatus","dropStatus",students,"totalStudents","childName",route,"routeDistanceKm","startTime","createdAt","updatedAt",tracking_run_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,'in_transit',false,false,$10::jsonb,$11,$12,$13::jsonb,$14,$15,$15,$15,$16)`,[id(),context.institute._id,context.route.data['Route name'],context.actor.name,context.actor.vehicleNumber,context.actor.driverId,child.parentId,child._id,type,JSON.stringify(childIds),children.length,child.name,JSON.stringify({from:morning?child.pickupLocation:child.dropoffLocation,to:morning?child.dropoffLocation:child.pickupLocation}),Number(child.routeDistance)>0?Number(child.routeDistance):null,date,run.id]);}
   await c.query('UPDATE asan_app.children SET status=\'waiting\',"updatedAt"=$2 WHERE "_id"=ANY($1::text[])',[childIds,date]);
   await c.query('UPDATE asan_app.drivers SET "currentStatus"=\'on_trip\',"updatedAt"=$2 WHERE "_id"=$1',[context.actor._id,date]);
-  return response(run,await runTrips(c,run),'Trip started successfully.');
+  const startedTrips=await runTrips(c,run);
+  for(const trip of startedTrips)await queueParentTripNotice(c,{trip,key:type==='morning'?'TRIP_STARTED':'RETURN_TRIP_STARTED',at:date,detail:`${trip.childName}: ${type==='morning'?'Morning ride':'Return ride'} started. Driver: ${trip.instituteDriverName}. View today's ride details.`});
+  return response(run,startedTrips,'Trip started successfully.');
  });}
  async function end(token,body={}){return scope(token,body,async(c,context)=>{
   if(!ID.test(body.runId??''))throw fail('The exact current duty run is required.',400,'INSTITUTE_DUTY_RUN_REQUIRED');
@@ -99,6 +102,8 @@ export function createPostgresInstituteDutyTrips(pool,{sessions,authenticate=ses
   await c.query('UPDATE asan_app.tracking_runs SET ended_at=$2 WHERE id=$1 AND ended_at IS NULL',[run.id,date]);
   await c.query('UPDATE asan_app.children SET status=\'waiting\',"updatedAt"=$2 WHERE "_id"=ANY($1::text[])',[children.map(c=>c._id),date]);
   await c.query('UPDATE asan_app.drivers SET "currentStatus"=\'idle\',"updatedAt"=$2 WHERE "_id"=$1',[context.actor._id,date]);
+  // A recently delivered drop-off already communicates completion; avoid a second alert at the same moment.
+  for(const trip of trips)if(+date-+new Date(trip.dropTime)>=5*60*1000)await queueParentTripNotice(c,{trip,key:'TRIP_COMPLETED',at:date,detail:`${trip.childName}: the scheduled ride has been completed.`});
   return response({...run,ended_at:date},await runTrips(c,run),'Trip ended successfully.');
  });}
  async function current(token){return scope(token,{},async(c,context)=>{const rows=(await c.query('SELECT * FROM asan_app.tracking_runs WHERE driver_account_id=$1 AND ended_at IS NULL FOR UPDATE',[context.actor._id])).rows;if(rows.length!==1||!bound(rows[0],context)||+now()-+new Date(rows[0].started_at)>=maxRunAgeMs)throw fail('No current eligible duty is available.',404,'INSTITUTE_DUTY_NOT_ACTIVE');const children=await roster(c,context,now()),trips=await runTrips(c,rows[0]);validatedTrips(rows[0],trips,children);return response(rows[0],trips,'Current duty.');});}
@@ -123,6 +128,8 @@ export function createPostgresInstituteDutyTrips(pool,{sessions,authenticate=ses
    if((pickup&&run.trip_type==='afternoon'||!pickup&&run.trip_type==='morning')&&!validPhoto({...photo,verified:true},run,date))throw fail('Upload a current verification photo first.');
    const updated=(await c.query(`UPDATE asan_app.trips SET "${statusField}"=true,"${timeField}"=$2,"updatedAt"=$2 WHERE "_id"=$1 RETURNING *`,[tripId,date])).rows[0];
    await c.query('UPDATE asan_app.children SET status=$2,"updatedAt"=$3 WHERE "_id"=$1',[child._id,pickup?'onboard':'dropped',date]);
+   const key=pickup?(run.trip_type==='morning'?'CHILD_PICKED_UP':'PICKED_UP_FROM_SCHOOL'):(run.trip_type==='morning'?'DROPPED_AT_SCHOOL':'DROPPED_AT_HOME');
+   await queueParentTripNotice(c,{trip:updated,key,at:date,detail:`${child.name}: ${pickup?'Pickup':'Drop-off'} confirmed at ${date.toLocaleTimeString('en-IN',{timeZone:'Asia/Kolkata',hour:'2-digit',minute:'2-digit',hour12:true})}.`});
    return {success:true,data:dto(updated)};
   });
  }
@@ -157,6 +164,7 @@ export function createPostgresInstituteDutyTrips(pool,{sessions,authenticate=ses
    if(photo.verified!==true){
     const verified={...photo,verified:true,verifiedAt:date.toISOString()};
     await c.query(`UPDATE asan_app.trips SET "${field}"=$2::jsonb,"updatedAt"=$3 WHERE "_id"=$1`,[tripId,JSON.stringify(verified),date]);
+    await queueParentTripNotice(c,{trip,key:type==='morning'?'MORNING_DROP_VERIFIED':'AFTERNOON_PICKUP_VERIFIED',at:date,detail:`${trip.childName}: ${type==='morning'?'Arrival':'Pickup'} confirmation verified.`});
    }
    return {success:true,data:dto(trip),message:'Photo verified.'};
   });
@@ -186,6 +194,7 @@ export function createPostgresInstituteDutyTrips(pool,{sessions,authenticate=ses
     if(receipt?.private!==true||!validPhoto({...photo,verified:true},run,uploadedAt))throw fail('Protected photo storage did not confirm upload.',503);
     persistenceAttempted=true;
     await c.query(`UPDATE asan_app.trips SET "${field}"=$2::jsonb,"updatedAt"=$3 WHERE "_id"=$1`,[tripId,JSON.stringify(photo),uploadedAt]);
+    await queueParentTripNotice(c,{trip,key:type==='morning'?'MORNING_DROP_PHOTO_UPLOADED':'AFTERNOON_PICKUP_PHOTO_UPLOADED',at:uploadedAt,detail:`${trip.childName}: ${type==='morning'?'Arrival':'Pickup'} confirmation is ready for your review.`});
     return {success:true,data:dto(trip),message:'Photo uploaded.'};
    });
   }catch(error){

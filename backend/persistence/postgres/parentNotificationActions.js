@@ -1,7 +1,7 @@
-import {parentNotificationVisibility as visible} from './parentNotificationReads.js';
+import {parentNotificationVisibility as visible,parentNoticeFields} from './parentNotificationReads.js';
 
 const oid=value=>typeof value==='string'&&/^[a-f0-9]{24}$/.test(value);
-const fields='n."_id",n.title,n.message,n.type,n.priority,n.read,n."readAt",n."createdAt"';
+const fields=parentNoticeFields;
 const base='/api/notifications/';
 const oneSQL='UPDATE asan_app.notifications n SET read=true,"readAt"=statement_timestamp() WHERE '+visible+' AND n."_id"=$4 AND n.read IS NOT TRUE RETURNING '+fields;
 const alreadySQL='SELECT '+fields+' FROM asan_app.notifications n WHERE '+visible+' AND n."_id"=$4 AND n.read IS TRUE';

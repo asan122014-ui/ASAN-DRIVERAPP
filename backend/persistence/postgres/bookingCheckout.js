@@ -2,6 +2,7 @@ import express from 'express';
 import {hasLifetimeParentCoupon,validParentCoupon} from '../../services/parentPaymentCoupon.js';
 import {monthEnd,bookingServicePeriod} from '../../services/paymentRules.js';
 import {queueBookingNotice} from './bookingActivation.js';
+import {queueParentPaymentStatusNotice} from './parentPaymentNotices.js';
 import {createHash,randomBytes} from 'node:crypto';
 import {quoteForDistance} from '../../services/bookingPricing.js';
 import {bookingPaymentDetailView,canInspectClosedCheckout,closedCheckoutStatus,existingCheckoutMayBeOffered} from '../../services/bookingCheckoutClosure.js';
@@ -167,7 +168,9 @@ export function createBookingCheckout(pool,{sessions,authenticate=sessions?.veri
     if(closed)return {paid:false,status:closed};
     if(payment.status==='PENDING'||payment.status!==base.payment.status||+new Date(payment.updatedAt)!==+new Date(base.payment.updatedAt))return {paid:false,status:payment.status};
     const status=evidence.payments.some(p=>p?.status==='authorized')?'PENDING':evidence.payments.length&&evidence.payments.every(p=>p?.status==='failed')?'FAILED':'ACTIVE';
-    await client.query('UPDATE asan_app.bookingpayments SET status=$2,"updatedAt"=$3 WHERE "_id"=$1',[payment._id,status,now()]);return {paid:false,status};
+    const observedAt=now();await client.query('UPDATE asan_app.bookingpayments SET status=$2,"updatedAt"=$3 WHERE "_id"=$1',[payment._id,status,observedAt]);
+    if(status==='PENDING'||status==='FAILED')await queueParentPaymentStatusNotice(client,{booking,payment,status,at:observedAt});
+    return {paid:false,status};
    }
    if(booking.status!=='awaiting_payment'||booking.couponAppliedAt||booking.paidAt||!PENDING.has(payment.status)||!finalizeCaptured){await client.query("UPDATE asan_app.booking_checkout_intents SET state='blocked',provider_payment_id=$2,updated_at=$3 WHERE intent_id=$1",[intent.intent_id,receipt.id,now()]);return {held:true};}
    await available(client,booking);

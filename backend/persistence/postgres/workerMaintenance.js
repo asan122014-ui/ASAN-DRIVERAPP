@@ -37,7 +37,7 @@ export function createWorkerMaintenance(pool){
   for(const {kind,row} of recipients){
    if(!row||row.isActive===false||row.deletedAt)continue;
    const notificationKey=ended?'BOOKING_SERVICE_ENDED':'BOOKING_SERVICE_ENDING';
-   const title=ended?'Monthly ride service ended':'Your monthly ride ends soon';
+   const title=kind==='parent'?(ended?'Ride Service Ended':'Service Renewal Reminder'):(ended?'Monthly ride service ended':'Your monthly ride ends soon');
    const message=kind==='driver'?`The monthly booking ended on ${date}. Further rides need a new confirmed booking.`:ended?`Your paid service ended on ${date}. ${optedOut?'You chose to end after this month.':'Open your previous booking to continue the ride or end after this month.'} Your booking and payment history remain available.`:`Your monthly ride ends on ${date}. ${optedOut?'You chose to end after this month.':'Open your booking to review your service and choose whether to continue after it ends.'} No automatic payment will be taken.`;
    const id=stableId('booking-service',booking._id,event,kind),recipient=kind==='parent'?booking.parentId:booking.assignedDriverId;
    await saveEntity(client,'notifications',{_id:id,...(kind==='parent'?{parent:recipient}:{driver:recipient}),recipientType:kind,title,message,type:'general',notificationKey,meta:{bookingId:String(booking._id)},createdAt:now});notices++;
