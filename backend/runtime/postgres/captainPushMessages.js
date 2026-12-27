@@ -1,5 +1,8 @@
 // Only allowlisted, privacy-safe templates are sent to lock screens. Details stay in the authenticated inbox.
 const messages = [
+  ["CAPTAIN_AVAILABILITY_CONFIRM","Confirm Your Availability","Confirm whether you are available for your next duty before 6 AM.","general"],
+  ["CAPTAIN_CUSTOMER_COMING","Customer Attendance Confirmed","A customer has confirmed their upcoming ride. Review the attendance list before duty.","general"],
+  ["CAPTAIN_CUSTOMER_NOT_COMING","Customer Attendance Update","A customer reported that they will not be coming. Review the attendance list before duty.","general"],
   [
     "CAPTAIN_APPLICATION_SUBMITTED",
     "Application Submitted",

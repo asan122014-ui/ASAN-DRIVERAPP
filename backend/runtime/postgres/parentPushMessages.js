@@ -1,5 +1,8 @@
 // Deliberately fixed, privacy-safe previews. No arbitrary row title, message, meta or token is copied to the lock screen.
 const rows = [
+  ["RIDE_ATTENDANCE_CONFIRM","Confirm Your Upcoming Ride","Please confirm whether you will need your next ride before 6 AM.","general"],
+  ["CAPTAIN_AVAILABILITY_CONFIRMED","Captain Availability Confirmed","Your Captain has confirmed availability for your upcoming ride. Open the app for details.","general"],
+  ["CAPTAIN_AVAILABILITY_UNAVAILABLE","Captain Availability Update","Your Captain has reported unavailability for your upcoming ride. Open the app for details and support.","general"],
   ["OFFICE_REQUEST_SUBMITTED","Office Ride Request Sent","Your office ride request has been received. View your request status.","driver_request_submitted"],
   ["TUITION_REQUEST_SUBMITTED","Tuition Ride Request Sent","Your tuition ride request has been received. View your request status.","driver_request_submitted"],
   [

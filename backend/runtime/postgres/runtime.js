@@ -21,6 +21,7 @@ import {freshAppStagingConfig,verifyFreshAppStagingDatabase} from './freshAppSta
 import {prepareLivePaymentStartup} from './livePaymentStartup.js';
 import {productionPaymentMode} from './productionPaymentMode.js';
 import {getHealthStatus} from '../../services/healthStatus.js';
+import {assertDailyAttendanceAcl,mountDailyRideAttendance,createAttendanceSupervisor} from '../../persistence/postgres/dailyRideAttendance.js';
 import {assertWebsiteEnquiryAcl,createWebsiteEnquirySupervisor,mountWebsiteEnquiries} from './websiteEnquiries.js';
 import {assertReviewedInstituteDocumentActivation} from './renderInstituteDocuments.js';
 
@@ -73,11 +74,13 @@ export async function startProductionPostgres(input,deps={}){
 
 async function startConfiguredStaging(config,{openPool=openNativePool,verifyDatabase=verifyNativeStagingDatabase,
  attachFeatures=attachPostgresFeatures,createHttpServer=createServer,preparePayments=prepareLivePaymentStartup,prepareInstituteEnrollmentDocuments}={}){
+ let attendanceWorker;
  let supervisor,parentFcmWorker,captainFcmWorker,captainRegistrationCleanup,websiteEnquiryWorker,schoolReviewWorker,schoolOfferExpiry,pool,server,bundle,io,trackingSockets,documentService,closePromise,ready=false;
  function close(){
   if(closePromise)return closePromise;
   closePromise=(async()=>{ready=false;
   const drained=supervisor?.stop();
+  const attendanceDrained=attendanceWorker?.stop();
   const pushDrained=parentFcmWorker?.stop(),captainPushDrained=captainFcmWorker?.stop();
   const drainedCaptainRegistration=captainRegistrationCleanup?.stop();
   const drainedSchoolReview=schoolReviewWorker?.stop();
@@ -86,6 +89,7 @@ async function startConfiguredStaging(config,{openPool=openNativePool,verifyData
   if(io)await new Promise(resolve=>io.close(resolve));
   if(server?.listening)await new Promise(resolve=>{const deadline=setTimeout(()=>server.closeAllConnections(),10000);deadline.unref();server.close(()=>{clearTimeout(deadline);resolve();});server.closeIdleConnections();});
   await drained;
+  await attendanceDrained;
   await pushDrained;
   await captainPushDrained;
   await drainedSchoolReview;
@@ -211,6 +215,12 @@ async function startConfiguredStaging(config,{openPool=openNativePool,verifyData
   }
   bundle=attachFeatures(app,pool,{auth,workers:config.workers,tracking,finance,parentNotificationReads,parentNotificationWrites,captainFcm:!!captainFcmWorker});
   if(!bundle.auth)throw fail('SQL_AUTHENTICATION_CONFIGURATION_REQUIRED');
+  if(config.dailyRideAttendance===true){
+   if(config.purpose!=='production'||config.deploymentTarget!=='render'||!parentFcmWorker||!captainFcmWorker)throw fail('SQL_DAILY_ATTENDANCE_CONFIGURATION_INVALID');
+   await assertDailyAttendanceAcl(pool);
+   mountDailyRideAttendance(app,pool,{sessions:bundle.auth.sessions});
+   attendanceWorker=createAttendanceSupervisor(pool,{onError:code=>console.warn(code)});
+  }
   if(config.purpose==='production'&&config.auth?.driver?.registrationStorage){
    if(!bundle.auth.driver.registration)throw fail('SQL_CAPTAIN_REGISTRATION_CONFIGURATION_INVALID');
    captainRegistrationCleanup=createCaptainRegistrationCleanup(bundle.auth.driver.registration);
@@ -248,6 +258,7 @@ async function startConfiguredStaging(config,{openPool=openNativePool,verifyData
   schoolReviewWorker?.start();
   websiteEnquiryWorker?.start();
   schoolOfferExpiry?.start();
+  attendanceWorker?.start();
   trackingSockets?.start();
   ready=true;
   return Object.freeze({address:server.address(),close,scope:config.purpose,productionReady:false});

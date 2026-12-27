@@ -1,4 +1,5 @@
 import {randomUUID} from 'node:crypto';
+import {attendanceReminderTtl} from './attendanceReminderTtl.js';
 import {initializeApp,getApps,cert} from 'firebase-admin/app';
 import {getMessaging} from 'firebase-admin/messaging';
 import {captainPushPreview} from './captainPushMessages.js';
@@ -32,13 +33,17 @@ export function createCaptainFcmSupervisor(pool,{since,send,clock=()=>new Date()
  let closed=false,timer,active;
  async function runOnce(){
   const lease=randomUUID();
-  const {rows:[job]}=await pool.query(`SELECT j.*,n."notificationKey" AS notification_key FROM asan_app.claim_captain_fcm_notice($1,$2) j LEFT JOIN asan_app.notifications n ON n."_id"=j.notice_id AND n."recipientType"='driver'`,[since,lease]);
+  const {rows:[job]}=await pool.query(`SELECT j.*,n."notificationKey" AS notification_key,n."createdAt" AS notice_created_at FROM asan_app.claim_captain_fcm_notice($1,$2) j LEFT JOIN asan_app.notifications n ON n."_id"=j.notice_id AND n."recipientType"='driver'`,[since,lease]);
   if(!job)return false;
+  const reminder=job.notification_key==='CAPTAIN_AVAILABILITY_CONFIRM';
+  const ttl=reminder?attendanceReminderTtl(job.notice_created_at,clock()):null;
+  if(reminder&&ttl===0){await pool.query('SELECT asan_app.finish_captain_fcm_notice($1,$2,$3)',[job.job_key,lease,'failed']);return true;}
   let status='uncertain',deadline;
   try{
    if(!/^[a-f0-9]{24}$/.test(job.notice_id)||!Array.isArray(job.tokens)||!job.tokens.length||job.tokens.length>20||job.tokens.some(t=>typeof t!=='string'||!t||t.length>4096||/\s/.test(t)))throw HOLD();
    const preview=captainPushPreview(job.notification_key);
    const request={tokens:job.tokens,notification:{title:preview.title,body:preview.body},data:{notificationId:job.notice_id,notificationKey:typeof job.notification_key==='string'&&/^[A-Z0-9_]{1,80}$/.test(job.notification_key)?job.notification_key:'GENERAL',type:preview.type,recipientType:'driver'},android:{priority:'high',notification:{visibility:'private',channelId:preview.type==='emergency'?'captain_safety':'captain_updates',priority:preview.type==='emergency'?'max':'default'}},webpush:{fcmOptions:{link:'https://driver.asanrides.com/notifications'}}};
+   if(reminder){request.android.ttl=ttl;request.webpush.headers={TTL:String(ttl/1000)};}
    const result=await Promise.race([Promise.resolve().then(()=>send(request)),new Promise((_,reject)=>{deadline=setTimeout(()=>reject(Error('PUSH_OUTCOME_UNKNOWN')),timeoutMs);deadline.unref?.();})]);
    if(Array.isArray(result?.responses)&&result.responses.length===job.tokens.length&&result.responses.every(r=>typeof r?.success==='boolean'))status=result.responses.some(r=>r.success)?'done':'failed';
   }catch{}finally{clearTimeout(deadline);}
