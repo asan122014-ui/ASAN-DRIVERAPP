@@ -147,7 +147,7 @@ async function startConfiguredStaging(config,{openPool=openNativePool,verifyData
    if(ready&&supervisor?.healthy()!==false){
     try{await pool.query('SELECT 1');readyState=1;}catch{}
    }
-   const health=getHealthStatus(readyState);
+   const health=getHealthStatus(readyState,{captainMaintenance:config.captainMaintenance===true});
    return res.status(health.httpStatus).json(health.body);
   });
   app.get('/health',(_req,res)=>res.json({status:'ok',storage:'postgres',purpose:config.purpose,productionReady:false}));

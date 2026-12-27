@@ -1,4 +1,4 @@
-export function getHealthStatus(databaseReadyState) {
+export function getHealthStatus(databaseReadyState, { captainMaintenance = false } = {}) {
   const databaseReady = databaseReadyState === 1;
 
   return {
@@ -7,6 +7,7 @@ export function getHealthStatus(databaseReadyState) {
       success: databaseReady,
       status: databaseReady ? "OK" : "DEGRADED",
       database: databaseReady ? "connected" : "disconnected",
+      ...(captainMaintenance === true ? { captainMaintenance: true } : {}),
       time: new Date(),
     },
   };

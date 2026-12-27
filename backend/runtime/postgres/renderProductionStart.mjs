@@ -71,7 +71,7 @@ export function renderProductionConfig(env=process.env){
  const registrationStorage=captainRegistration==='enabled'?captainRegistrationStorageFromEnvironment(env):undefined;
  const estimateRoute=createParentRouteEstimator({apiKey:required(env,'ASAN_PRODUCTION_MAPS_API_KEY')});
  return {
-  purpose:'production',deploymentTarget:'render',host:'0.0.0.0',port:Number(env.PORT),origins,database,paymentEnv:env,parentNotificationReads:true,parentNotificationWrites:parentNotificationWriteMode(env),schoolReview,websiteEnquiries,parentFcm,captainFcm,
+  purpose:'production',deploymentTarget:'render',host:'0.0.0.0',port:Number(env.PORT),origins,database,paymentEnv:env,parentNotificationReads:true,parentNotificationWrites:parentNotificationWriteMode(env),schoolReview,websiteEnquiries,parentFcm,captainFcm,captainMaintenance:env.ASAN_CAPTAIN_MAINTENANCE==='enabled',
   auth:{sessions:{secret:session},otp:{secret:otp,deliver:email.deliverOtp},
    parent:{securityEmailFrom:sender,accountActions:{estimateRoute}},driver:{rejectionSecret:rejection,...(registrationStorage?{registrationStorage}:{})},...(schoolReview.enabled?{staff:{registrationReview:true}}:productionInstituteInviteOptions(env,{email,from:sender,origins}))},
   tracking:{productionEnabled:true,photoStorage:postgresTripPhotoStorageFromEnvironment(env)},
