@@ -1,3 +1,4 @@
+import {makeOtpEmail} from './otpEmailTemplate.js';
 const fault=code=>Object.assign(new Error(code),{code});
 const address=value=>typeof value==='string'&&value.length<=254&&/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value);
 export function createStagingEmailAdapter({apiKey,from,fetchEmail=fetch}){
@@ -11,7 +12,7 @@ export function createStagingEmailAdapter({apiKey,from,fetchEmail=fetch}){
  }
  async function deliverOtp(input){
   if(!address(input?.email)||!/^\d{6}$/.test(input.code??'')||! /^[a-f0-9]{48}$/.test(input.challengeId??''))throw fault('SQL_OTP_MESSAGE_INVALID');
-  const id=await sendEmail({from,to:[input.email],subject:'Your ASAN Rides verification code',text:`Your verification code is ${input.code}.\n\nIt expires shortly. Never share this code with anyone.`},'sql-otp/'+input.challengeId,{signal:input.signal});
+  const id=await sendEmail({from,to:[input.email],...makeOtpEmail({code:input.code,purpose:input.purpose})},'sql-otp/'+input.challengeId,{signal:input.signal});
   return {accepted:true,id};
  }
  return Object.freeze({sendEmail,deliverOtp});
