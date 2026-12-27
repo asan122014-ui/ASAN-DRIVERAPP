@@ -1,3 +1,4 @@
+import {queueCaptainNotice} from './captainNotices.js';
 import {createHash} from 'node:crypto';
 import express from 'express';
 
@@ -96,6 +97,7 @@ export function createPostgresPayoutLedger(pool,{sessions,clock=Date.now,resolve
    const saved=(await c.query('UPDATE asan_app.driverpayouts SET status=\'Paid\',"paidAt"=$2,"updatedAt"=$2,proof=$3::jsonb,"markedPaidBy"=$4,"recordingKey"=$5 WHERE "_id"=$1 AND status=\'Pending\' RETURNING *',[payoutId,date(),JSON.stringify({receiptId:proof.receiptId,publicId:proof.publicId,contentType:proof.contentType,sha256:proof.sha256}),actor.id,recordingKey])).rows[0];
    if(!saved)throw fail('Payout changed before recording.');
    await c.query('INSERT INTO asan_app.adminlogs("_id","adminId",action,message,metadata,"createdAt","updatedAt") VALUES($1,$2,\'DRIVER_PAYOUT_RECORDED\',\'Manual driver installment recorded; no funds transferred\',$3::jsonb,$4,$4)',[hash(['payout-log',payoutId,recordingKey]).slice(0,24),actor.id,JSON.stringify({payoutId,amountPaise:amount,bookingId:source.bookingId,driverId:source.driverId}),date()]);
+   await queueCaptainNotice(c,{driverRef:saved.driverId,key:"CAPTAIN_PAYOUT_PROCESSED",sourceId:payoutId,at:date()});
    return {success:true,message:'Driver installment recorded as paid. No funds were transferred.',data:dto(saved)};
   });
  }

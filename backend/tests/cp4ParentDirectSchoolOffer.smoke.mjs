@@ -109,6 +109,12 @@ test('Parent direct school offer is atomic, generation-bound, expirable and stay
   assert.equal((await query('SELECT issuer_id FROM asan_app.school_offer_issuance')).rows.length,4);
   await assert.rejects(query('SELECT parent_issuer_id FROM asan_app.school_offer_issuance'),{code:'42501'});
   await db.exec('RESET ROLE;');
+  const notices=(await query('SELECT driver,"notificationKey",count(*)::int AS n FROM asan_app.notifications WHERE "recipientType"=\'driver\' GROUP BY driver,"notificationKey" ORDER BY "notificationKey"')).rows;
+  assert.ok(notices.every(x=>x.driver===target));
+  assert.equal(notices.find(x=>x.notificationKey==='CAPTAIN_NEW_RIDE_REQUEST')?.n,4);
+  assert.equal(notices.find(x=>x.notificationKey==='CAPTAIN_REQUEST_ACCEPTED')?.n,2);
+  assert.equal(notices.find(x=>x.notificationKey==='CAPTAIN_REQUEST_DECLINED')?.n,1);
+  assert.equal(notices.find(x=>x.notificationKey==='CAPTAIN_REQUEST_EXPIRED')?.n,1);
   assert.equal(await count('bookingpayments'),0);
   assert.equal(await count('booking_checkout_intents'),0);
   assert.equal((await query('SELECT count(*)::int AS n FROM asan_app.children WHERE "activeBookingId" IS NOT NULL')).rows[0].n,0);

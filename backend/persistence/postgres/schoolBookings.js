@@ -1,3 +1,4 @@
+import {queueCaptainNotice} from './captainNotices.js';
 import {randomBytes,createHash} from 'node:crypto';
 import express from 'express';
 import {quoteForDistance,CURRENT_PRICING_VERSION} from '../../services/bookingPricing.js';
@@ -156,6 +157,7 @@ export function createSchoolBookingsRouter(pool,{authenticate,routeEstimator,dir
    if(proof.length!==1)throw held('Could not issue the direct offer.');
    const offered=(await c.query('UPDATE asan_app.driverrequests SET "matchingStatus"=\'Offered\',"currentOfferDriverIds"=$2::jsonb,"offeredDriverIds"=$2::jsonb,"offerExpiresAt"=$3,"updatedAt"=$4 WHERE "_id"=$1 RETURNING *',[request._id,JSON.stringify([target]),expiresAt,issuedAt])).rows[0];
    if(!offered)throw held('Could not issue the direct offer.');
+   await queueCaptainNotice(c,{driverRef:target,key:"CAPTAIN_NEW_RIDE_REQUEST",sourceId:request._id,generation:1,at:issuedAt,detail:"You have a new School ride request. Review the details and respond."});
    await notice(c,p,booking,'BOOKING_REQUEST_SUBMITTED','Ride Request Sent','Your school ride request has been sent to your selected driver. We will notify you when they respond.');
    return {booking,request:offered};
   });
@@ -221,6 +223,8 @@ export function createSchoolBookingsRouter(pool,{authenticate,routeEstimator,dir
   const changed=(await c.query('UPDATE asan_app.bookings SET status=\'cancelled\',"updatedAt"=$2 WHERE "_id"=$1 RETURNING *',[row._id,now()])).rows[0];
   // Cancelling an unpaid request withdraws that request only. Saved children,
   // past rides and payment records belong to separate explicit actions.
+  const affected = row.status==="awaiting_payment" ? [request.assignedDriverId] : (Array.isArray(request.currentOfferDriverIds)?request.currentOfferDriverIds:[]);
+  for(const driverRef of [...new Set(affected)].filter(ref=>typeof ref==="string"&&/^[A-Z0-9][A-Z0-9-]{2,49}$/.test(ref)).slice(0,3)) await queueCaptainNotice(c,{driverRef,key:"CAPTAIN_REQUEST_CANCELLED",sourceId:request._id,at:now()});
   await notice(c,p,row,'BOOKING_CANCELLED','Booking cancelled','Your ride booking has been cancelled.');
   return {success:true,message:'Booking request cancelled',data:changed,removedChildIds:[]};
  }))));

@@ -1,3 +1,4 @@
+import {queueCaptainNotice} from './captainNotices.js';
 import {randomBytes} from 'node:crypto';
 import Driver from '../../models/Driver.js';
 import {saveEntity} from './entities.js';
@@ -58,6 +59,7 @@ export function createAdminRecords(database,{deliverRejection=async row=>sendWeb
    const updated=(await client.query("UPDATE asan_app.drivers SET status='approved', \"rejectionReason\"=NULL, \"approvedAt\"=$2, \"rejectedAt\"=NULL, \"reviewedBy\"=$3, \"updatedAt\"=$2 WHERE \"_id\"=$1 AND status='pending' AND \"deletedAt\" IS NULL AND \"isActive\"=true RETURNING *",[id,at,actor._id])).rows[0];
    if(!updated)throw problem('The driver review state changed. Retry.',409);
    await client.query('INSERT INTO asan_app.adminlogs ("_id","adminId","driverId",action,message,metadata,"createdAt","updatedAt") VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7,$7)',[randomBytes(12).toString('hex'),actor._id,id,'DRIVER_APPROVED','Driver approved',JSON.stringify({driverId:row.driverId,driverMongoId:id,previousStatus:row.status,newStatus:'approved'}),at]);
+   if(/^[A-Z0-9][A-Z0-9-]{2,49}$/.test(updated.driverId??"")) await queueCaptainNotice(client,{driverRef:updated.driverId,key:"CAPTAIN_ACCOUNT_APPROVED",sourceId:id,at});
    await client.query('COMMIT');return {success:true,message:'Driver approved successfully',data:driver(updated)};
   }catch(error){await client.query('ROLLBACK');throw error;}finally{client.release();}
  }

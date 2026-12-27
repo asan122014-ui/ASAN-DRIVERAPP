@@ -10,7 +10,7 @@ const {PGlite}=await import(pathToFileURL(process.env.ASAN_REHEARSAL_PGLITE).hre
 
 test('Captain screen records are real, tenant scoped; old notification actions never touch parent data',async()=>{
  const db=new PGlite(), cap='ab'.repeat(12), tenant='bc'.repeat(12), peer='cd'.repeat(12), school='de'.repeat(12), id='ASAN-ABC123';
- await db.exec('CREATE SCHEMA asan_app; CREATE TABLE asan_app.children("_id" text,"driverId" text,"accountSource" text,"instituteId" text,"isActive" boolean,"deletedAt" timestamp,name text,grade text,school text,"pickupLocation" text,"dropoffLocation" text,"pickupTime" text,"eveningPickup" text,status text,"parentId" text); CREATE TABLE asan_app.notifications("_id" text,driver text,parent text,child text,"recipientType" text,title text,message text,type text,priority text,read boolean,"readAt" timestamptz,"createdAt" timestamptz); CREATE TABLE asan_app.trips("driverId" text,child text,parent text,"createdAt" timestamptz);');
+ await db.exec('CREATE SCHEMA asan_app; CREATE TABLE asan_app.children("_id" text,"driverId" text,"accountSource" text,"instituteId" text,"isActive" boolean,"deletedAt" timestamp,name text,grade text,school text,"pickupLocation" text,"dropoffLocation" text,"pickupTime" text,"eveningPickup" text,status text,"parentId" text); CREATE TABLE asan_app.notifications("_id" text,driver text,parent text,child text,"recipientType" text,title text,message text,type text,priority text,read boolean,"readAt" timestamptz,"createdAt" timestamptz,"notificationKey" text,meta jsonb); CREATE TABLE asan_app.trips("driverId" text,child text,parent text,"createdAt" timestamptz);');
  await db.exec('CREATE ROLE captain_screen_fixture; GRANT USAGE ON SCHEMA asan_app TO captain_screen_fixture;');
  await db.exec('SET ROLE captain_screen_fixture;');
  await assert.rejects(assertCaptainScreenAcl(db),{code:'SQL_CAPTAIN_SCREEN_ACL_REQUIRED'});
@@ -47,6 +47,7 @@ test('Captain screen records are real, tenant scoped; old notification actions n
   assert.equal(profileCode,200);assert.equal(profile.data.todayTrips,1);assert.equal(profile.data.email,'captain@example.invalid');
   assert.ok(!('licenseFront' in profile.data));assert.equal(profile.data.profilePhoto,'https://res.cloudinary.com/example/image/upload/v1/synthetic-face.png');assert.equal(profile.data.latitude,17.3);assert.equal(profile.data.longitude,78.4);
   const [,feed]=await request('/api/notifications');
+  assert.ok(feed.data.every(n=>Object.hasOwn(n,"notificationKey")));
   assert.equal(feed.unreadCount,2);assert.deepEqual(feed.data.map(n=>n._id).sort(),[notes[0],notes[4]]);
   assert.equal((await request('/api/notifications?countOnly=true'))[1].unreadCount,2);
   for(const n of [notes[1],notes[2],notes[3]])assert.equal((await request('/api/notifications/'+n+'/read',driver,'PUT'))[0],404);

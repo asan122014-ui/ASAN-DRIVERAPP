@@ -1,3 +1,4 @@
+import {queueCaptainNotice} from './captainNotices.js';
 import {randomBytes} from 'node:crypto';
 const bookingFields='"_id","childId","childIds","assignedDriverId","requestedDriverId","driverChoice","paidAt","paymentId","couponAppliedAt",status,quote';
 const requestFields='"childId","assignedDriverId","requestedDriverId","currentOfferDriverIds","offeredDriverIds","rejectedDriverIds","delayedDriverIds","offerExpiresAt","matchingStatus","requestType",status';
@@ -61,6 +62,7 @@ export function createSchoolOfferAcceptance(pool,{testOnly,productionEnabled,dir
    await c.query(`UPDATE asan_app.driverrequests SET status='Assigned',"matchingStatus"='Accepted',"assignedDriverId"=$2,"assignedAt"=$3,"respondedAt"=$3,"offerExpiresAt"=NULL,"currentOfferDriverIds"='[]',"rejectionReason"='',"updatedAt"=$3 WHERE "_id"=$1`,[requestId,driver.driverId,date]);
    await c.query(`UPDATE asan_app.bookings SET status='awaiting_payment',"assignedDriverId"=$2,"updatedAt"=$3 WHERE "_id"=$1`,[booking._id,driver.driverId,date]);
    await c.query(`INSERT INTO asan_app.notifications("_id",parent,"recipientType",title,message,type,priority,"notificationKey",meta,"createdAt","updatedAt") VALUES($1,$2,'parent','Driver accepted your request','Complete payment to start the service.','driver_request_accepted','high','BOOKING_DRIVER_ACCEPTED',$3::jsonb,$4,$4)`,[randomBytes(12).toString('hex'),parent._id,JSON.stringify({bookingId:booking._id,requestId}),date]);
+   await queueCaptainNotice(c,{driverRef:driver.driverId,key:"CAPTAIN_REQUEST_ACCEPTED",sourceId:requestId,generation,at:date});
    // Links/activation are payment-side only. No provider or session work.
    await c.query('COMMIT');
    return {requestId,bookingId:booking._id,status:'awaiting_payment'};
@@ -148,6 +150,7 @@ export function createSchoolOfferDispatch(pool,{testOnly,productionEnabled,sessi
     SELECT $1,$9,b."_id",$3,$4,$5,$6,${scopeSQL},$7,$8 FROM asan_app.bookings b WHERE b."_id"=$2 ON CONFLICT DO NOTHING RETURNING request_id`,[requestId,booking._id,parent._id,driver._id,admin._id,driver.driverId,date,expiry,generation])).rows;
    if(proof.length!==1)throw held();
    await c.query(`UPDATE asan_app.driverrequests SET "matchingStatus"='Offered',"currentOfferDriverIds"=$2::jsonb,"offeredDriverIds"="offeredDriverIds"||$2::jsonb,"offerExpiresAt"=$3,"updatedAt"=$4 WHERE "_id"=$1`,[requestId,JSON.stringify([driver.driverId]),expiry,date]);
+   await queueCaptainNotice(c,{driverRef:driver.driverId,key:"CAPTAIN_NEW_RIDE_REQUEST",sourceId:requestId,generation,at:date,detail:"You have a new School ride request. Review the details and respond."});
    // Proof row is the durable audit: exact signed actor, binding and deadline.
    await c.query('COMMIT');
    return {requestId,bookingId:booking._id,generation,expiresAt:expiry.toISOString()};
@@ -201,6 +204,7 @@ export function createSchoolOfferTerminal(pool,{testOnly,productionEnabled,direc
     const ended=mode==='declined';
     await c.query('INSERT INTO asan_app.notifications("_id",parent,"recipientType",title,message,type,priority,"notificationKey",meta,"createdAt","updatedAt") VALUES($1,$2,\'parent\',$3,$4,\'driver_request_rejected\',\'low\',$5,$6::jsonb,$7,$7)',[randomBytes(12).toString('hex'),p._id,ended?'Captain declined your request':'Captain request expired',ended?'You can cancel this request and choose another Captain.':'The Captain did not respond before the offer expired. You can cancel this request and choose another Captain.',ended?'DIRECT_OFFER_DECLINED':'DIRECT_OFFER_EXPIRED',JSON.stringify({bookingId:b._id,requestId}),date]);
    }
+   await queueCaptainNotice(c,{driverRef:o.driver_ref,key:mode==="declined"?"CAPTAIN_REQUEST_DECLINED":"CAPTAIN_REQUEST_EXPIRED",sourceId:requestId,generation,at:date});
    await c.query('COMMIT');return {requestId,disposition:mode,changed:true};
   }catch(e){await c.query('ROLLBACK').catch(()=>{});throw e;}finally{c.release();}
  }

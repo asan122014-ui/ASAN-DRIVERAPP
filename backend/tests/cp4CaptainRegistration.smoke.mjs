@@ -31,6 +31,7 @@ try{
  await db.exec(await readFile(new URL('../runtime/postgres/captainRegistrationAcl.review.sql',import.meta.url),'utf8'));
  await db.exec('GRANT EXECUTE ON FUNCTION asan_app.geo_point(jsonb) TO asanrides_prod_app;');
  await db.exec('GRANT INSERT ("_id",collection,entity,operation,"recordId",details,"changedFields","occurredAt") ON asan_app.admin_activity_events TO asanrides_prod_app;');
+ await db.exec('GRANT SELECT ("_id") ON asan_app.notifications TO asanrides_prod_app; GRANT INSERT ("_id",driver,"recipientType","notificationKey",title,message,type,priority,meta,"createdAt","updatedAt") ON asan_app.notifications TO asanrides_prod_app;');
  await db.exec('SET ROLE asanrides_prod_app');
  await assertCaptainRegistrationAcl(pool);
  const access=await db.query("SELECT has_table_privilege(current_user,'asan_app.driver_registration_attempts','DELETE,TRUNCATE') AS destructive,has_table_privilege(current_user,'asan_app.drivers','INSERT') AS broad");
@@ -70,6 +71,7 @@ try{
  await db.exec('SET ROLE asanrides_prod_app');
  assert.equal((await repo.approve(actor,result.data._id)).data.status,'approved');
  assert.equal((await repo.approve(actor,result.data._id)).message,'Driver is already approved');
+ await db.exec('RESET ROLE'); assert.equal((await db.query('SELECT count(*)::int AS n FROM asan_app.notifications')).rows[0].n,1); await db.exec('SET ROLE asanrides_prod_app');
  assert.equal((await db.query('SELECT "licenseFront" FROM asan_app.drivers WHERE "_id"=$1',[result.data._id])).rows[0].licenseFront,raw.licenseFront);
  await db.exec('RESET ROLE');
  assert.equal((await db.query("SELECT count(*)::int AS n FROM asan_app.adminlogs WHERE action='DRIVER_APPROVED' AND \"driverId\"=$1",[result.data._id])).rows[0].n,1);

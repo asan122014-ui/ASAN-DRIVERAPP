@@ -1,3 +1,5 @@
+import {queueCaptainNotice} from './captainNotices.js';
+import {captainPushPreview} from '../../runtime/postgres/captainPushMessages.js';
 import {createHash} from 'node:crypto';
 import {bookingServicePeriod} from '../../services/paymentRules.js';
 
@@ -14,15 +16,16 @@ function idsFor(booking) {
 
 export async function queueBookingNotice(client,{booking,kind,recipient,now,availableTokens,waived=false}) {
  const id=key(waived?'booking-waived':'booking-paid',booking._id,kind);
- const title=waived?(kind==='parent'?'Coupon Applied':'Ride service confirmed'):(kind==='parent'?'Payment Successful':'Parent payment confirmed');
+ const captainKey=waived?'CAPTAIN_BOOKING_CONFIRMED':booking.renewedFromBookingId?'CAPTAIN_SERVICE_RENEWED':'CAPTAIN_BOOKING_PAYMENT_RECEIVED';
+ const title=kind==='driver'?captainPushPreview(captainKey).title:waived?'Coupon Applied':'Payment Successful';
  const scheduled=booking.startDate!=null&&+new Date(booking.startDate)>+now;
  const message=scheduled?(waived?'Your monthly ride is confirmed for the selected start date. No payment was collected.':'The monthly ride payment is confirmed for the selected start date.'):waived?'The monthly ride service is active. No payment was collected.':kind==='parent'?'Your monthly ride service is now active.':'The monthly ride service is active. Open your app for the booking details.';
- const notificationKey=waived?'BOOKING_COUPON_APPLIED':'BOOKING_PAID',type=waived?'general':'payment_received';
+ const notificationKey=kind==='driver'?captainKey:waived?'BOOKING_COUPON_APPLIED':'BOOKING_PAID',type=kind==='driver'?captainPushPreview(captainKey).type:waived?'general':'payment_received';
  const meta={bookingId:booking._id};
  await client.query(
   `INSERT INTO asan_app.notifications ("_id",parent,driver,"recipientType","notificationKey",title,message,type,meta,"createdAt","updatedAt")
     VALUES ($1,$2,$3,$4,$9,$5,$6,$10,$7::jsonb,$8,$8)`,
-  [id,kind==='parent'?recipient:null,kind==='driver'?recipient:null,kind,title,message,JSON.stringify(meta),now,notificationKey,type]);
+  [id,kind==='parent'?recipient:null,kind==='driver'?recipient:null,kind,title,kind==="driver"?captainPushPreview(captainKey).body:message,JSON.stringify(meta),now,notificationKey,type]);
  const tokens=[...new Set((Array.isArray(availableTokens)?availableTokens:[]).filter(t=>typeof t==='string'&&t.trim()&&t.length<=8192))];
  for(let offset=0;offset<tokens.length;offset+=500){
   const data={...meta,notificationId:id,notificationKey,type,recipientType:kind};
@@ -88,6 +91,7 @@ export function createBookingActivation({ensureBookingPayouts,restrictedCheckout
   if(payouts?.ids?.length!==2)throw held('BOOKING_PAYOUT_REVIEW');
   await queueBookingNotice(client,{booking,kind:'parent',recipient:parent._id,now,availableTokens:parent.fcmTokens});
   await queueBookingNotice(client,{booking,kind:'driver',recipient:driver.driverId,now,availableTokens:driver.fcmTokens});
+  if(payouts.created===2) await queueCaptainNotice(client,{driverRef:driver.driverId,key:"CAPTAIN_PAYOUT_SCHEDULED",sourceId:booking._id,at:now});
   return {bookingId:booking._id,status:'active',serviceStartsAt:period.startsAt,serviceEndsAt:period.endsAt};
  };
 }

@@ -1,3 +1,4 @@
+import {captainPushPreview} from '../../runtime/postgres/captainPushMessages.js';
 import {createHash,randomUUID} from 'node:crypto';
 import {normalizeBatch,enrollmentError,documentFields,coordinates} from '../../institute/enrollmentPolicy.js';
 import {effectivePickupMode,selectedStop,normalizeStops,stopTime,pickupModes} from '../../institute/pickupPolicy.js';
@@ -31,7 +32,7 @@ export function createInstituteEnrollment(database,{scope,transaction}){
  async function notice(client,account,kind,title,message,child,notificationKey='INSTITUTE_ASSIGNMENT'){
   const notification=await saveEntity(client,'notifications',{...(kind==='driver'?{driver:account.driverId}:{parent:account._id}),recipientType:kind,child,title,message,type:'general',notificationKey,meta:{instituteId:text(account.instituteId)}});
   const tokens=[...new Set((account.fcmTokens??[]).filter(Boolean))];
-  if(tokens.length)await saveEntity(client,'pushdeliveries',{recipientType:kind,tokens,notification:{title,body:message},data:{type:'general',notificationId:text(notification._id),notificationKey}});
+  if(tokens.length)await saveEntity(client,'pushdeliveries',{recipientType:kind,tokens,notification:kind==='driver'?{title:captainPushPreview(notificationKey).title,body:captainPushPreview(notificationKey).body}:{title,body:message},data:{type:'general',notificationId:text(notification._id),notificationKey}});
  }
  async function feeInvoice(client,child){
   if(!child.driverId||!child.assignedRouteName||child.monthlyTransportFee==null)return null;
@@ -79,8 +80,14 @@ export function createInstituteEnrollment(database,{scope,transaction}){
    const title={ROUTE_CREATED:'Route Created',DRIVER_CHANGED:'Driver Changed',DRIVER_ASSIGNED:'Driver Assigned',ROUTE_UPDATED:'Route Updated',INSTITUTE_ASSIGNMENT:'Transport Assignment Updated'}[event];
    const message=`${institute.name} updated ${child.name}'s transport assignment.${child.assignedRouteName?' Route: '+child.assignedRouteName+'.':''}${driver?' Driver: '+driver.name+' ('+driver.driverId+').':''}${child.pickupTime?' Pickup from home: '+child.pickupTime+'.':''}${child.eveningPickup?' School pickup: '+child.eveningPickup+'.':''}`;
    await notice(client,{...parent,instituteId:institute._id},'parent',title,message,child._id,event);
-   if(driver)await notice(client,driver,'driver','Institute student assigned',`${institute.name} assigned ${child.name} to your route. Open the app for pickup details.`,child._id);
-   if(oldDriver&&oldDriver!==driver?.driverId){const old=(await client.query('SELECT * FROM asan_app.active_drivers WHERE "driverId"=$1 AND "instituteId"=$2',[oldDriver,institute._id])).rows[0];if(old)await notice(client,old,'driver','Institute assignment changed',`${child.name} is no longer assigned to you.`,child._id);}
+   if(driver&&oldDriver!==child.driverId){
+    await notice(client,driver,'driver','Customer Added',`A new customer has been added to your route. Route: ${child.assignedRouteName||'Assigned route'}. Open My Trips for pickup details.`,child._id,'CAPTAIN_CUSTOMER_ADDED');
+   }else if(driver&&previous&&(previous.pickupTime!==child.pickupTime||previous.eveningPickup!==child.eveningPickup)){
+    await notice(client,driver,'driver','Duty Schedule Updated',`Your route timings have changed. Pickup: ${child.pickupTime||'View in app'}; return: ${child.eveningPickup||'View in app'}. Review My Trips.`,child._id,'CAPTAIN_DUTY_SCHEDULE_UPDATED');
+   }else if(driver&&previous&&(previous.assignedRouteName!==child.assignedRouteName||previous.pickupStopId!==child.pickupStopId||previous.pickupMode!==child.pickupMode)){
+    await notice(client,driver,'driver','Route Updated',`Your assigned route has changed. Route: ${child.assignedRouteName||'Assigned route'}. Review My Trips.`,child._id,'CAPTAIN_ROUTE_UPDATED');
+   }
+   if(oldDriver&&oldDriver!==driver?.driverId){const old=(await client.query('SELECT * FROM asan_app.active_drivers WHERE "driverId"=$1 AND "instituteId"=$2 AND "accountSource"=\'institute\' AND status=\'approved\'',[oldDriver,institute._id])).rows[0];if(old)await notice(client,old,'driver','Customer Removed','A customer is no longer assigned to your route. Review your updated schedule.',null,'CAPTAIN_CUSTOMER_REMOVED');}
   }
   return {kind:'child',name:child.name,id:text(child._id),driverId:driver?.driverId??'',invoiceId:invoice?text(invoice._id):undefined};
  }
@@ -161,7 +168,7 @@ export function createInstituteEnrollment(database,{scope,transaction}){
     const parent=(await client.query('SELECT * FROM asan_app.active_parents WHERE "_id"=$1 AND "instituteId"=$2',[child.parentId,institute._id])).rows[0];
     const driver=(await client.query('SELECT * FROM asan_app.active_drivers WHERE "driverId"=$1 AND "instituteId"=$2',[child.driverId,institute._id])).rows[0];
     const message=`${child.name}'s pickup point is ${address}, at ${stop.expectedTime}. Open the app for the updated map location.`;
-    if(parent)await notice(client,parent,'parent','Pickup point updated',message,child._id);if(driver)await notice(client,driver,'driver','Pickup point updated',message,child._id);
+    if(parent)await notice(client,parent,'parent','Pickup point updated',message,child._id);if(driver)await notice(client,driver,'driver','Route Updated','An assigned pickup point has changed. Open My Trips for the updated route and schedule.',child._id,'CAPTAIN_ROUTE_UPDATED');
    }
    return saveEntity(client,'institute_records',{...route,stops,data:{...route.data,...(pickupMode!==undefined?{'Pickup mode':pickupMode}:{}),'Pickup stops':stops.map(stop=>stop.name).join(', ')},assignmentRevision:Number(route.assignmentRevision??0)+1});
   });
@@ -196,7 +203,12 @@ export function createInstituteEnrollment(database,{scope,transaction}){
    const first=plan.pickupStops.find(stop=>stop.id===input.pickupOrder[0]);
    const saved=await saveEntity(client,'institute_records',{...route,homePickupOrder:input.pickupOrder,homeDropOrder:input.dropOrder,homePickupTimes:pickupTimes,homeDropTimes:dropTimes,assignmentRevision:plan.revision+1,data:{...route.data,...(input.pickupMode!==undefined?{'Pickup mode':input.pickupMode}:{}),Destination:institute.location.address||institute.name,'Destination coordinates':{lat:institute.location.lat,lng:institute.location.lng},'Starting point':first?.address??'','Starting point coordinates':first?.coordinates??null}});
    const drivers=(await client.query(`SELECT DISTINCT d.* FROM asan_app.active_drivers d JOIN asan_app.active_children c ON c."driverId"=d."driverId" AND c."instituteId"=d."instituteId" WHERE d."instituteId"=$1 AND c."assignedRouteId"=$2`,[institute._id,routeId])).rows;
-   for(const driver of drivers)await notice(client,driver,'driver','Home pickup sequence updated',`${route.data['Route name']}: management updated your pickup and return order.`);
+   const timesChanged=plan.pickupStops.some(stop=>pickupTimes[stop.id.slice(5)]!==stop.pickupTime||dropTimes[stop.id.slice(5)]!==stop.dropTime);
+   const sequenceChanged=JSON.stringify(input.pickupOrder)!==JSON.stringify(plan.pickupStops.map(stop=>stop.id))||JSON.stringify(input.dropOrder)!==JSON.stringify(plan.dropStops.map(stop=>stop.id));
+   if(timesChanged||sequenceChanged)for(const driver of drivers.filter(d=>d.accountSource==='institute'&&d.status==='approved')){
+    const key=timesChanged?'CAPTAIN_DUTY_SCHEDULE_UPDATED':'CAPTAIN_ROUTE_UPDATED',preview=captainPushPreview(key);
+    await notice(client,driver,'driver',preview.title,`${route.data['Route name']}: management updated your pickup and return schedule. Open My Trips for details.`,null,key);
+   }
    return homePlan(client,institute,saved);
   });
  }

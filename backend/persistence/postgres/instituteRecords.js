@@ -1,3 +1,6 @@
+import {createHash} from 'node:crypto';
+import {isDeepStrictEqual} from 'node:util';
+import {queueCaptainNotice} from './captainNotices.js';
 import {randomBytes,randomUUID} from 'node:crypto';
 import Record from '../../institute/models/Record.js';
 import {canWriteModule} from '../../institute/permissions.js';
@@ -123,7 +126,16 @@ export function createInstituteRecords(database){
    const row=doc.toObject({transform:false});
    const values=[row._id.toString(),row.id,module,institute.name,JSON.stringify(row.data),row.created,row.createdAt,row.updatedAt,row.stops?JSON.stringify(row.stops):null,row.deviated??null,row.deviationAlert??null,module==='Routes'?routeDriverId??null:row.routeDriverId??null,coreLink?JSON.stringify(coreLink):null];
    const result=await client.query(`INSERT INTO asan_app.institute_records ("_id",id,module,"instituteName",data,created,"createdAt","updatedAt",stops,deviated,"deviationAlert","routeDriverId","coreLink") VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) ON CONFLICT ("_id") DO UPDATE SET data=EXCLUDED.data,"updatedAt"=EXCLUDED."updatedAt",stops=EXCLUDED.stops,deviated=EXCLUDED.deviated,"deviationAlert"=EXCLUDED."deviationAlert","routeDriverId"=EXCLUDED."routeDriverId","coreLink"=EXCLUDED."coreLink" RETURNING *`,values);
-   return publicRow(result.rows[0]);
+   const persisted=result.rows[0];
+   if(module==='Routes'&&routeDriverId){
+    const assigned=!previous||previous.routeDriverId!==routeDriverId;
+    const changed=previous&&(!isDeepStrictEqual(previous.data,persisted.data)||!isDeepStrictEqual(previous.stops,persisted.stops));
+    if(assigned||changed){
+     const eventId=createHash('sha256').update(JSON.stringify([persisted._id,+new Date(persisted.updatedAt)])).digest('hex').slice(0,24);
+     await queueCaptainNotice(client,{driverRef:routeDriverId,key:assigned?'CAPTAIN_ROUTE_ASSIGNED':'CAPTAIN_ROUTE_UPDATED',sourceId:eventId,at:persisted.updatedAt,detail:`Route: ${persisted.data['Route name']}. Open My Trips to view your assigned schedule.`});
+    }
+   }
+   return publicRow(persisted);
   });
  }
  async function adminGuard(admin){if(!admin?._id)throw fail('Admin sign-in required.',401);const row=(await database.query('SELECT role,"isActive","sessionVersion" FROM asan_app.admins WHERE "_id"=$1',[String(admin._id)])).rows[0];if(!row||row.isActive===false||!['superadmin','reviewer'].includes(row.role))throw fail('Admin access is restricted.',403);if(admin.sessionVersion!==undefined&&Number(admin.sessionVersion)!==Number(row.sessionVersion))throw fail('Sign in again.',401);}

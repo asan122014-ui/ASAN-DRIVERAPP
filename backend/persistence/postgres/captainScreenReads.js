@@ -6,7 +6,7 @@ const fail=(status,message)=>Object.assign(new Error(message),{status});
 const bearer=req=>/^Bearer ([^\s]{1,8192})$/i.exec(req.get('authorization')??'')?.[1];
 const eligible='c."driverId"=$1 AND c."accountSource"=$2 AND c."instituteId" IS NOT DISTINCT FROM $3::text AND c."isActive" AND c."deletedAt" IS NULL';
 const notice='n.driver=$1 AND n."recipientType"=\'driver\' AND n.parent IS NULL AND (n.child IS NULL OR EXISTS (SELECT 1 FROM asan_app.children c WHERE c."_id"=n.child AND '+eligible+'))';
-const noticeFields='n."_id",n.title,n.message,n.type,n.priority,n.read,n."readAt",n."createdAt"';
+const noticeFields='n."_id",n.title,n.message,n.type,n.priority,n.read,n."readAt",n."createdAt",n."notificationKey"';
 const profileKeys=['_id','driverId','name','phone','email','address','vehicleType','vehicleNumber','vehicleModel','licenseNumber','accountSource','instituteId','instituteName','createdAt','status','rating'];
 
 export function mountCaptainScreenReads(app,pool,{driverAuth,clock=Date.now,notificationWrites=false}={}){
@@ -97,7 +97,7 @@ export async function assertCaptainScreenAcl(pool,{notificationWrites=false}={})
  const columns={
   children:['_id','driverId','accountSource','instituteId','isActive','deletedAt','name','grade','school','pickupLocation','dropoffLocation','pickupTime','eveningPickup','status','parentId'],
   trips:['child','parent','driverId','createdAt'],
-  notifications:['driver','parent','child','recipientType','_id','title','message','type','priority','read','readAt','createdAt'],
+  notifications:['driver','parent','child','recipientType','_id','title','message','type','priority','read','readAt','createdAt','notificationKey'],
  };
  const fields=Object.entries(columns).flatMap(([table,names])=>names.map(column=>({table,column,privilege:'SELECT'})));
  if(notificationWrites)for(const column of ['read','readAt'])fields.push({table:'notifications',column,privilege:'UPDATE'});

@@ -1,3 +1,4 @@
+import {queueCaptainNotice} from './captainNotices.js';
 import express from 'express';
 import multer from 'multer';
 import {randomBytes} from 'node:crypto';
@@ -87,6 +88,7 @@ export function createPostgresInstituteDutyTrips(pool,{sessions,authenticate=ses
   await c.query('UPDATE asan_app.drivers SET "currentStatus"=\'on_trip\',"updatedAt"=$2 WHERE "_id"=$1',[context.actor._id,date]);
   const startedTrips=await runTrips(c,run);
   for(const trip of startedTrips)await queueParentTripNotice(c,{trip,key:type==='morning'?'TRIP_STARTED':'RETURN_TRIP_STARTED',at:date,detail:`${trip.childName}: ${type==='morning'?'Morning ride':'Return ride'} started. Driver: ${trip.instituteDriverName}. View today's ride details.`});
+  await queueCaptainNotice(c,{driverRef:context.actor.driverId,key:"CAPTAIN_DUTY_STARTED",sourceId:run.id,at:date,detail:`Your ${type} duty has started. Follow your assigned pickup sequence.`});
   return response(run,startedTrips,'Trip started successfully.');
  });}
  async function end(token,body={}){return scope(token,body,async(c,context)=>{
@@ -104,6 +106,7 @@ export function createPostgresInstituteDutyTrips(pool,{sessions,authenticate=ses
   await c.query('UPDATE asan_app.drivers SET "currentStatus"=\'idle\',"updatedAt"=$2 WHERE "_id"=$1',[context.actor._id,date]);
   // A recently delivered drop-off already communicates completion; avoid a second alert at the same moment.
   for(const trip of trips)if(+date-+new Date(trip.dropTime)>=5*60*1000)await queueParentTripNotice(c,{trip,key:'TRIP_COMPLETED',at:date,detail:`${trip.childName}: the scheduled ride has been completed.`});
+  await queueCaptainNotice(c,{driverRef:context.actor.driverId,key:"CAPTAIN_DUTY_COMPLETED",sourceId:run.id,at:date,detail:`Your ${run.trip_type} duty has been completed. Check your trip summary.`});
   return response({...run,ended_at:date},await runTrips(c,run),'Trip ended successfully.');
  });}
  async function current(token){return scope(token,{},async(c,context)=>{const rows=(await c.query('SELECT * FROM asan_app.tracking_runs WHERE driver_account_id=$1 AND ended_at IS NULL FOR UPDATE',[context.actor._id])).rows;if(rows.length!==1||!bound(rows[0],context)||+now()-+new Date(rows[0].started_at)>=maxRunAgeMs)throw fail('No current eligible duty is available.',404,'INSTITUTE_DUTY_NOT_ACTIVE');const children=await roster(c,context,now()),trips=await runTrips(c,rows[0]);validatedTrips(rows[0],trips,children);return response(rows[0],trips,'Current duty.');});}
@@ -130,6 +133,7 @@ export function createPostgresInstituteDutyTrips(pool,{sessions,authenticate=ses
    await c.query('UPDATE asan_app.children SET status=$2,"updatedAt"=$3 WHERE "_id"=$1',[child._id,pickup?'onboard':'dropped',date]);
    const key=pickup?(run.trip_type==='morning'?'CHILD_PICKED_UP':'PICKED_UP_FROM_SCHOOL'):(run.trip_type==='morning'?'DROPPED_AT_SCHOOL':'DROPPED_AT_HOME');
    await queueParentTripNotice(c,{trip:updated,key,at:date,detail:`${child.name}: ${pickup?'Pickup':'Drop-off'} confirmed at ${date.toLocaleTimeString('en-IN',{timeZone:'Asia/Kolkata',hour:'2-digit',minute:'2-digit',hour12:true})}.`});
+   await queueCaptainNotice(c,{driverRef:context.actor.driverId,key:pickup?"CAPTAIN_PICKUP_CONFIRMED":"CAPTAIN_DROPOFF_CONFIRMED",sourceId:tripId,at:date});
    return {success:true,data:dto(updated)};
   });
  }
