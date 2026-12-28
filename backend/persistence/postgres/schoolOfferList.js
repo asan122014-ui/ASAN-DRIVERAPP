@@ -1,7 +1,8 @@
+import {schoolRoutePreview} from './schoolOfferRoutePreview.js';
 const fail=(status,code)=>Object.assign(new Error(code),{status,code});
 // Only the exact driver can view a current finite SQL-issued School offer.
-// No endpoint mount, response addresses, provider calls, or database writes.
-export function createSchoolOfferList(pool,{testOnly,productionEnabled,directSchoolOffers=false,legacyDirectOnly=false,driverAuth,clock=()=>new Date(),includeDetails=false}={}){
+// No endpoint mount, provider calls, or database writes. Route previews are explicitly scoped.
+export function createSchoolOfferList(pool,{testOnly,productionEnabled,directSchoolOffers=false,legacyDirectOnly=false,driverAuth,clock=()=>new Date(),includeDetails=false,includeRoutePreview=false}={}){
  if((testOnly===true)===(productionEnabled===true)||productionEnabled===true&&includeDetails||legacyDirectOnly&&(!productionEnabled||!directSchoolOffers)||typeof pool?.connect!=='function'||typeof driverAuth?.authenticate!=='function')throw TypeError('Explicit isolated School offer read configuration required');
  return Object.freeze({async list(token){
   const c=await pool.connect();
@@ -14,6 +15,7 @@ export function createSchoolOfferList(pool,{testOnly,productionEnabled,directSch
    const now=new Date(clock());if(!Number.isFinite(+now))throw TypeError('Invalid offer clock');
    const {rows}=await c.query(`
     SELECT o.request_id AS "requestId", o.booking_id AS "bookingId", o.expires_at AS "expiresAt", o.generation${includeDetails?', b.child, b.route, b.quote, b."startDate"':legacyDirectOnly?', b.route->\'distanceKm\' AS "distanceKm", b.route->\'durationMinutes\' AS "durationMinutes", b.quote->\'distanceCharge\' AS "monthlyRouteAmount", b.quote->>\'vehicleType\' AS "vehicleType", b."startDate"':''}
+    ${includeRoutePreview?", b.route->>'pickup' AS \"previewPickup\", b.route->>'dropoff' AS \"previewSchool\", (b.route->'pickupCoordinates' = b.route->'dropoffCoordinates') AS \"previewSameCoordinates\"":''}
     FROM asan_app.school_offer_issuance o
     JOIN asan_app.drivers d ON d."_id"=o.driver_id AND d."driverId"=o.driver_ref
     JOIN asan_app.driverrequests r ON r."_id"=o.request_id AND r."bookingId"=o.booking_id AND r."parentId"=o.parent_id
@@ -48,9 +50,9 @@ export function createSchoolOfferList(pool,{testOnly,productionEnabled,directSch
     const distance=Number(r.distanceKm),duration=Number(r.durationMinutes),amount=Number(r.monthlyRouteAmount);
     const vehicle=String(r.vehicleType??'').toUpperCase();
     if(!Number.isFinite(distance)||distance<=0||!Number.isSafeInteger(duration)||duration<=0||!Number.isFinite(amount)||amount<=0||!['AUTO','VAN'].includes(vehicle))throw fail(409,'DIRECT_OFFER_APP_UPDATE_REQUIRED');
-    return {requestId:r.requestId,generation:r.generation,expiresAt:new Date(r.expiresAt).toISOString(),route:{distanceKm:distance,durationMinutes:duration},monthlyRouteAmount:amount,vehicleType:vehicle,...r.startDate&&{startDate:new Date(r.startDate).toISOString()}};
+    return {requestId:r.requestId,generation:r.generation,expiresAt:new Date(r.expiresAt).toISOString(),route:{distanceKm:distance,durationMinutes:duration},...(includeRoutePreview?{routePreview:schoolRoutePreview(r.previewPickup,r.previewSchool,r.previewSameCoordinates)}:{}),monthlyRouteAmount:amount,vehicleType:vehicle,...r.startDate&&{startDate:new Date(r.startDate).toISOString()}};
    });
-   return rows.map(r=>({requestId:r.requestId,bookingId:r.bookingId,generation:r.generation,expiresAt:new Date(r.expiresAt).toISOString(),rideType:'school',...(includeDetails?{child:r.child,route:r.route,vehicleType:r.quote?.vehicleType,monthlyRouteAmount:r.quote?.distanceCharge,workingDays:r.quote?.workingDays,startDate:r.startDate}:{})}));
+   return rows.map(r=>({requestId:r.requestId,bookingId:r.bookingId,generation:r.generation,expiresAt:new Date(r.expiresAt).toISOString(),rideType:'school',...(includeRoutePreview?{route:schoolRoutePreview(r.previewPickup,r.previewSchool,r.previewSameCoordinates)}:{}),...(includeDetails?{child:r.child,route:r.route,vehicleType:r.quote?.vehicleType,monthlyRouteAmount:r.quote?.distanceCharge,workingDays:r.quote?.workingDays,startDate:r.startDate}:{})}));
   }catch(e){await c.query('ROLLBACK').catch(()=>{});throw e;}finally{c.release();}
  }});
 }

@@ -1,4 +1,5 @@
 import {queueCaptainNotice} from './captainNotices.js';
+import {readParentSchoolOfferOutcomes,parentClosedSchoolOffer,validClosedOfferExpectation,matchesClosedOfferExpectation} from './parentSchoolOfferOutcome.js';
 import {randomBytes,createHash} from 'node:crypto';
 import express from 'express';
 import {quoteForDistance,CURRENT_PRICING_VERSION} from '../../services/bookingPricing.js';
@@ -189,7 +190,12 @@ export function createSchoolBookingsRouter(pool,{authenticate,routeEstimator,dir
   values.push(limit+1);const rows=(await pool.query(`SELECT * FROM asan_app.bookings WHERE "parentId"=$1${where} ORDER BY COALESCE("createdAt",'epoch'::timestamptz) DESC,"_id" DESC LIMIT $${values.length}`,values)).rows,more=rows.length>limit;rows.length=Math.min(rows.length,limit);
   const ids=rows.map(b=>b._id),children=rows.length?(await pool.query('SELECT "_id",name,school,grade FROM asan_app.children WHERE "parentId"=$1 AND "_id"=ANY($2::text[])',[parentId,rows.map(b=>b.childId).filter(Boolean)])).rows:[],requests=rows.length?(await pool.query('SELECT "_id","bookingId",status,"matchingStatus","assignedDriverId","rejectionReason","offerExpiresAt" FROM asan_app.driverrequests WHERE "parentId"=$1 AND "bookingId"=ANY($2::text[])',[parentId,ids])).rows:[],payments=rows.length?(await pool.query('SELECT "_id","bookingId",amount,currency,status,"paymentId","paidAt",provider FROM asan_app.bookingpayments WHERE "parentId"=$1 AND "bookingId"=ANY($2::text[])',[parentId,ids])).rows:[];
   for(const payment of payments)payment.amount=Number(payment.amount);
-  const data=rows.map(row=>({...row,childId:children.find(c=>c._id===row.childId)??null,driverRequestId:requests.find(r=>r._id===row.driverRequestId)??null,paymentId:payments.find(p=>p._id===row.paymentId)??null}));
+  const outcomes=(directSchoolOffers||directSchoolOfferLedger)?await readParentSchoolOfferOutcomes(pool,parentId,ids):new Map();
+  const data=rows.map(row=>{
+   const request=requests.find(r=>r._id===row.driverRequestId)??null;
+   const closedOffer=parentClosedSchoolOffer(row,request,outcomes);
+   return {...row,childId:children.find(c=>c._id===row.childId)??null,driverRequestId:request?{...request,closedOffer}:null,paymentId:payments.find(p=>p._id===row.paymentId)??null};
+  });
   const last=rows.at(-1);res.json({success:true,data,pagination:{limit,hasMore:more,nextCursor:more?Buffer.from(JSON.stringify([last.createdAt??new Date(0),last._id])).toString('base64url'):null}});
  }));
  router.put('/mine/:id/renewal-choice',handler(async(req,res)=>res.json(await tx(req,async(c,p)=>{
@@ -211,9 +217,16 @@ export function createSchoolBookingsRouter(pool,{authenticate,routeEstimator,dir
   return {success:true,data:{booking:result.booking},message:'Your previous ride details are ready for payment.'};
  }))));
  router.put('/mine/:id/cancel',handler(async(req,res)=>res.json(await tx(req,async(c,p)=>{
+  const expected=req.body?.expectedClosedOffer;
+  if(expected!==undefined&&!validClosedOfferExpectation(expected))throw problem('Invalid closed offer reference.');
   const row=await booking(c,p._id,req.params.id);if(row.status==='cancelled')return {success:true,message:'Booking is already cancelled',data:row,removedChildIds:[]};
   if(!['awaiting_driver','driver_searching','awaiting_payment'].includes(row.status)||paid(row))throw problem('This booking can no longer be cancelled from the dashboard.',409);
   const request=(await c.query('SELECT * FROM asan_app.driverrequests WHERE "_id"=$1 AND "parentId"=$2 AND "bookingId"=$3 FOR UPDATE',[row.driverRequestId,p._id,row._id])).rows[0];if(!request||request.status!==(row.status==='awaiting_payment'?'Assigned':'Pending'))throw problem('The driver request status changed. Refresh the booking status.',409);
+  if(expected!==undefined){
+   if(!(directSchoolOffers||directSchoolOfferLedger))throw problem('Refresh your request status before cancelling.',409,'BOOKING_OFFER_CHANGED');
+   const outcomes=await readParentSchoolOfferOutcomes(c,p._id,[row._id]);
+   if(!matchesClosedOfferExpectation(row,request,outcomes,expected))throw problem('This request status changed. Refresh and review the current offer.',409,'BOOKING_OFFER_CHANGED');
+  }
   const payments=(await c.query('SELECT * FROM asan_app.bookingpayments WHERE "bookingId"=$1 ORDER BY "_id" LIMIT 101 FOR UPDATE',[row._id])).rows;if(payments.length>100)throw held('Payment history needs review.');
   // Imported placeholders and terminal labels alone do not prove a provider
   // cannot still settle. Finance must attest the full order lineage first.

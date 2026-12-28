@@ -10,6 +10,7 @@ import {createSchoolOfferTerminal} from '../persistence/postgres/schoolOfferAcce
 import {createPostgresAuthSessions} from '../persistence/postgres/authSessionsCore.js';
 import {createPostgresDriverAuth} from '../persistence/postgres/driverAuth.js';
 import {saveEntity} from '../persistence/postgres/entities.js';
+import {readParentSchoolOfferOutcomes} from '../persistence/postgres/parentSchoolOfferOutcome.js';
 const {PGlite}=await import(pathToFileURL(process.env.ASAN_REHEARSAL_PGLITE).href);
 
 test('Parent direct school offer is atomic, generation-bound, expirable and stays unpaid',async()=>{
@@ -40,7 +41,7 @@ test('Parent direct school offer is atomic, generation-bound, expirable and stay
   const r=await fetch('http://127.0.0.1:'+server.address().port+path,{method,headers:{Authorization:'Bearer '+t,...(body?{'Content-Type':'application/json'}:{})},body:body?JSON.stringify(body):undefined});
   return {status:r.status,body:await r.json()};
  }
- const route={pickup:'Fictional pickup',dropoff:'Fictional school',pickupTime:'7:45 AM',schoolPickupTime:'4:00 PM',pickupCoordinates:{lat:17,lng:78},dropoffCoordinates:{lat:17.01,lng:78.01}};
+ const route={pickup:'Fictional pickup, Hyderabad, Telangana 501504',dropoff:'Fictional school',pickupTime:'7:45 AM',schoolPickupTime:'4:00 PM',pickupCoordinates:{lat:17,lng:78},dropoffCoordinates:{lat:17.01,lng:78.01}};
  const submit=async(name,driverId=target)=>{
   const child={name,school:'Fictional school',age:10};
   const quote=await http('POST','/api/bookings/quote',parent,{child,route,vehicleType:'AUTO'});
@@ -64,6 +65,8 @@ test('Parent direct school offer is atomic, generation-bound, expirable and stay
   assert.equal((await submit('Fictional student')).status,409);assert.equal(await count('school_offer_issuance'),1);
   const shown=await http('GET','/api/school-offers/v1/offers',captain);
   assert.deepEqual(shown.body.data.map(x=>[x.requestId,x.generation]),[[request._id,1]]);
+  assert.deepEqual(shown.body.data[0].route,{pickup:'Hyderabad',dropoff:'Fictional school'});
+  assert.doesNotMatch(JSON.stringify(shown.body.data),/Fictional pickup|Fictional student|coordinates|@example/i);
   assert.deepEqual((await http('GET','/api/school-offers/v1/offers',wrong)).body.data,[]);
   assert.deepEqual((await http('GET','/api/bookings/mine',parentOther)).body.data,[]);
   assert.equal((await action(request._id,wrong,1)).status,409);
@@ -76,7 +79,8 @@ test('Parent direct school offer is atomic, generation-bound, expirable and stay
   assert.equal(legacyOffer.route.durationMinutes,10);
   assert.ok(legacyOffer.monthlyRouteAmount>0);
   assert.equal(legacyOffer.vehicleType,'AUTO');
-  assert.doesNotMatch(JSON.stringify(legacyOffer),/Fictional|coordinates|@example/);
+  assert.equal(legacyOffer.route.pickup,'Hyderabad');assert.equal(legacyOffer.route.dropoff,'Fictional school');
+  assert.doesNotMatch(JSON.stringify(legacyOffer),/Fictional pickup|Fictional student|coordinates|@example/i);
   assert.equal((await http('PUT','/api/driver-request/'+request._id+'/accept',captain)).status,501);
   assert.ok([401,403,409].includes((await http('PUT','/api/driver-request/'+legacyOffer.requestId+'/accept',wrong)).status));
   const accepted=await http('PUT','/api/driver-request/'+legacyOffer.requestId+'/accept',captain);assert.equal(accepted.status,200,JSON.stringify(accepted));assert.equal(accepted.body.data.status,'awaiting_payment');
@@ -103,6 +107,11 @@ test('Parent direct school offer is atomic, generation-bound, expirable and stay
   assert.equal(matched.status,201,JSON.stringify(matched));
   const mid=matched.body.data.request._id;
   assert.equal((await http('PUT','/api/school-offers/v1/'+mid+'/dispatch',admin,{driverId:target})).status,200);
+  const matchedShown=await http('GET','/api/school-offers/v1/offers',fresh);
+  assert.deepEqual(matchedShown.body.data.find(x=>x.requestId===mid)?.route,{pickup:'Hyderabad',dropoff:'Fictional school'});
+  const freshWrong=(await sessions.issueSession({kind:'driver',accountId:other})).token;
+  const deniedPreview=await http('GET','/api/school-offers/v1/offers',freshWrong);assert.equal(deniedPreview.status,200);assert.deepEqual(deniedPreview.body.data,[]);
+  assert.equal((await http('GET','/api/driver-request/offers',fresh)).status,409);
   assert.equal((await http('PUT','/api/driver-request/'+mid+'-g1/accept',fresh)).status,409);
   assert.equal((await action(mid,fresh,1)).status,200);
   await db.exec('GRANT USAGE ON SCHEMA asan_app TO asanrides_prod_app; SET ROLE asanrides_prod_app;');
@@ -118,5 +127,50 @@ test('Parent direct school offer is atomic, generation-bound, expirable and stay
   assert.equal(await count('bookingpayments'),0);
   assert.equal(await count('booking_checkout_intents'),0);
   assert.equal((await query('SELECT count(*)::int AS n FROM asan_app.children WHERE "activeBookingId" IS NOT NULL')).rows[0].n,0);
+  // Verify the exact Parent read model, including distinct terminal outcomes
+  // and a guard that cannot withdraw a newly assigned or accepted generation.
+  const declinedBookingId=decline.body.data.booking._id,expiredBookingId=expired.body.data.booking._id;
+  const renewedOther=(await sessions.issueSession({kind:'parent',accountId:otherp})).token;
+  const read=async (bid,actor=renewedParent)=>{const result=await http('GET','/api/bookings/mine',actor);assert.equal(result.status,200,JSON.stringify(result));return result.body.data.find(row=>row._id===bid);};
+  assert.deepEqual((await read(declinedBookingId)).driverRequestId.closedOffer,{driverRef:target,generation:1,disposition:'declined'});
+  assert.deepEqual((await read(expiredBookingId)).driverRequestId.closedOffer,{driverRef:target,generation:1,disposition:'expired'});
+  assert.equal((await read(booking._id)).driverRequestId.closedOffer,null);
+  assert.equal(await read(declinedBookingId,renewedOther),undefined);
+  const cancel=(bid,disposition,generation=1,actor=renewedParent)=>http('PUT','/api/bookings/mine/'+bid+'/cancel',actor,{expectedClosedOffer:{generation,disposition}});
+  assert.equal((await cancel(booking._id,'declined')).status,409);
+  assert.equal((await cancel(declinedBookingId,'expired')).status,409);
+  assert.equal((await cancel(declinedBookingId,'declined',2)).status,409);
+  assert.ok([404,403].includes((await cancel(declinedBookingId,'declined',1,renewedOther)).status));
+  const beforeChildren=await count('children');
+  const withdrawn=await cancel(declinedBookingId,'declined');
+  assert.equal(withdrawn.status,200,JSON.stringify(withdrawn));
+  assert.equal(withdrawn.body.data.status,'cancelled');assert.deepEqual(withdrawn.body.removedChildIds,[]);
+  assert.equal(await count('children'),beforeChildren);
+  assert.deepEqual((await read(declinedBookingId)).driverRequestId.closedOffer,{driverRef:target,generation:1,disposition:'declined'});
+  assert.equal((await cancel(declinedBookingId,'declined')).status,200);
+  const replacementChild={name:'Decline repeat',school:'Fictional school',age:10};
+  const replacementQuote=await http('POST','/api/bookings/quote',renewedParent,{child:replacementChild,route,vehicleType:'AUTO'});
+  const replacement=await http('POST','/api/bookings/request',renewedParent,{child:replacementChild,route,quote:replacementQuote.body.data.quote,driverChoice:'existing',requestedDriverId:second,startDate:'2031-04-20'});
+  assert.equal(replacement.status,201,JSON.stringify(replacement));assert.equal(replacement.body.data.booking.childId,decline.body.data.booking.childId);
+  assert.equal(replacement.body.data.booking.requestedDriverId,second);
+
+  const newChild2={name:'Admin offer retry',school:'Fictional school',age:10};
+  const q2=await http('POST','/api/bookings/quote',renewedParent,{child:newChild2,route,vehicleType:'AUTO'});
+  const adminRetry=await http('POST','/api/bookings/request',renewedParent,{child:newChild2,route,quote:q2.body.data.quote,driverChoice:'new',startDate:'2031-04-20'});
+  assert.equal(adminRetry.status,201);const aid=adminRetry.body.data.request._id,bid=adminRetry.body.data.booking._id;
+  assert.equal((await http('PUT','/api/school-offers/v1/'+aid+'/dispatch',admin,{driverId:target})).status,200);
+  assert.equal((await action(aid,fresh,1,'decline')).status,200);
+  assert.deepEqual((await read(bid)).driverRequestId.closedOffer,{driverRef:target,generation:1,disposition:'declined'});
+  assert.equal((await http('PUT','/api/school-offers/v1/'+aid+'/dispatch',admin,{driverId:second,previousGeneration:1})).status,200);
+  assert.equal((await read(bid)).driverRequestId.closedOffer,null);
+  assert.equal((await cancel(bid,'declined')).status,409);
+  assert.equal((await read(bid)).driverRequestId.matchingStatus,'Offered');
+  await db.exec('SET ROLE asanrides_prod_app;');
+  const scoped=await readParentSchoolOfferOutcomes(db,p,[declinedBookingId,bid]);
+  assert.equal(scoped.get(declineId)?.disposition,'declined');assert.equal(scoped.has(aid),false);
+  assert.equal((await readParentSchoolOfferOutcomes(db,otherp,[declinedBookingId])).size,0);
+  await db.exec('RESET ROLE;');
+  assert.equal(await count('bookingpayments'),0);assert.equal(await count('booking_checkout_intents'),0);
+
  }finally{await new Promise(r=>{server.close(r);server.closeAllConnections();});await db.close();}
 });

@@ -396,7 +396,7 @@ test('signed SQL driver acceptance, all holds and notice rollback on embedded Po
     assert.equal((await run('/'+rid+'/dispatch',admin,{driverId:driverRef})).status,403);
     const issued=await run('/'+rid+'/dispatch',superToken,{driverId:driverRef});assert.equal(issued.status,200,JSON.stringify(issued));
     const offer=await run('/offers',driver);assert.equal(offer.status,200,JSON.stringify(offer));
-    assert.deepEqual(offer.body.data.find(x=>x.requestId===rid),{requestId:rid,bookingId:bid,generation:1,expiresAt:issued.body.data.expiresAt,rideType:'school'});
+    assert.deepEqual(offer.body.data.find(x=>x.requestId===rid),{requestId:rid,bookingId:bid,generation:1,expiresAt:issued.body.data.expiresAt,rideType:'school',route:{pickup:'Pickup locality unavailable',dropoff:'School location unavailable'}});
     assert.ok(!(await run('/offers',other)).body.data.some(x=>x.requestId===rid));
     const accepted=await run('/'+rid+'/accept',driver,{generation:1});assert.equal(accepted.status,200,JSON.stringify(accepted));
     assert.equal(accepted.body.data.status,'awaiting_payment');

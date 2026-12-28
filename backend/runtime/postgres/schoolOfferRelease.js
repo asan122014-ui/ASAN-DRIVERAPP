@@ -26,7 +26,7 @@ export function legacyDirectOfferDto(offer){
  const expiry=new Date(offer.expiresAt);if(!Number.isFinite(+expiry))throw fault('SCHOOL_OFFER_DETAILS_UNAVAILABLE');
  const start=offer.startDate==null?null:new Date(offer.startDate);if(start&&!Number.isFinite(+start))throw fault('SCHOOL_OFFER_DETAILS_UNAVAILABLE');
  return {requestId:offer.requestId+'-g1',generation:1,expiresAt:expiry.toISOString(),rideType:'school',monthlyRouteAmount:amount,vehicleType:vehicle,
-  route:{distanceKm,durationMinutes:Math.max(1,Math.round(durationMinutes)),pickup:'Private until service starts',dropoff:'Private until service starts'},...(start?{startDate:start.toISOString()}:{}),child:{name:'School ride request',school:'Details private until service starts'}};
+  route:{distanceKm,durationMinutes:Math.max(1,Math.round(durationMinutes)),pickup:offer.routePreview?.pickup??'Private until service starts',dropoff:offer.routePreview?.dropoff??'Private until service starts'},...(start?{startDate:start.toISOString()}:{}),child:{name:'School ride request',school:'Details private until service starts'}};
 }
 export function parseLegacyDirectOfferAction(path){
  const match=/^\/api\/driver-request\/([a-f0-9]{24})-g1\/(accept|decline)$/.exec(path??'');
@@ -37,7 +37,7 @@ export function mountSchoolOfferRelease(app,pool,{sessions,clock,directSchoolOff
  // Legacy clients cannot safely consume a redacted offer or submit its generation.
  // Return a real empty list when none is assigned; require the current app otherwise.
  const legacyList=createSchoolOfferList(pool,{productionEnabled:true,driverAuth:scopedDriver(sessions),clock,includeDetails:false,directSchoolOffers});
- const directOptions={productionEnabled:true,driverAuth:scopedDriver(sessions),clock,directSchoolOffers:true,legacyDirectOnly:true,includeDetails:false};
+ const directOptions={productionEnabled:true,driverAuth:scopedDriver(sessions),clock,directSchoolOffers:true,legacyDirectOnly:true,includeDetails:false,includeRoutePreview:true};
  const directList=directSchoolOffers?createSchoolOfferList(pool,directOptions):null;
  const directAccept=directSchoolOffers?createSchoolOfferAcceptance(pool,directOptions):null;
  const directTerminal=directSchoolOffers?createSchoolOfferTerminal(pool,directOptions):null;
@@ -67,7 +67,7 @@ export function mountSchoolOfferRelease(app,pool,{sessions,clock,directSchoolOff
  });
  const routes=express.Router({strict:true,caseSensitive:true});
  routes.use('/admin-queue',createSchoolOfferQueue(pool,{sessions}));
- routes.use(createSchoolOfferHttp(pool,{productionEnabled:true,sessions,driverAuth:scopedDriver(sessions),clock,includeDetails:false,requireSuperAdminDispatch:true,directSchoolOffers}));
+ routes.use(createSchoolOfferHttp(pool,{productionEnabled:true,sessions,driverAuth:scopedDriver(sessions),clock,includeDetails:false,includeRoutePreview:true,requireSuperAdminDispatch:true,directSchoolOffers}));
  app.use(SCHOOL_OFFER_RELEASE_PATH,(req,res,next)=>isSchoolOfferReleasePath(req.originalUrl)?routes(req,res,next):next());
 }
 export function schoolOfferReleaseMode(env={}){
@@ -112,8 +112,8 @@ const required=Object.keys({...reads,...writes}).flatMap(table=>
 export async function assertSchoolOfferReleaseHistory(pool,{directSchoolOffers=false}={}){
  const {rows}=await pool.query('SELECT name,ordinal,digest FROM asan_app.runtime_migrations ORDER BY ordinal');
  const history=await verifyInstituteBridgeHistory(rows);
- if(!['school-offers-16','institute-enrollment-documents-17','website-enquiries-18','direct-school-offers-19','parent-child-deletion-20'].includes(history))throw fault('SQL_SCHOOL_OFFERS_MIGRATION_REQUIRED');
- if(directSchoolOffers&&!['direct-school-offers-19','parent-child-deletion-20'].includes(history))throw fault('SQL_DIRECT_SCHOOL_OFFERS_MIGRATION_REQUIRED');
+ if(!['school-offers-16','institute-enrollment-documents-17','website-enquiries-18','direct-school-offers-19','parent-child-deletion-20','daily-ride-attendance-21'].includes(history))throw fault('SQL_SCHOOL_OFFERS_MIGRATION_REQUIRED');
+ if(directSchoolOffers&&!['direct-school-offers-19','parent-child-deletion-20','daily-ride-attendance-21'].includes(history))throw fault('SQL_DIRECT_SCHOOL_OFFERS_MIGRATION_REQUIRED');
  return history;
 }
 export async function assertSchoolOfferReleaseAcl(pool,{directMigrationPresent=false}={}){

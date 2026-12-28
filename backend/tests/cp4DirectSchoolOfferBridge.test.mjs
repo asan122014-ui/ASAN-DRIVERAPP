@@ -17,6 +17,15 @@ test('bridge boots either exact ledger; direct offers require explicitly enabled
  assert.equal(await assertSchoolOfferReleaseHistory({query:async()=>({rows:next})},{directSchoolOffers:true}),'direct-school-offers-19');
  const childDelete=rows(m.parentChildDeletion);assert.equal(childDelete.length,20);assert.deepEqual(childDelete.slice(0,19),next);assert.equal(await verifyInstituteBridgeHistory(childDelete),'parent-child-deletion-20');assert.equal(await assertSchoolOfferReleaseHistory({query:async()=>({rows:childDelete})},{directSchoolOffers:true}),'parent-child-deletion-20');await assert.rejects(verifyInstituteBridgeHistory([...next,{...childDelete[19],digest:'0'.repeat(64)}]),{code:'SQL_STAGING_MIGRATION_DIGEST_MISMATCH'});
 });
+test('the exact applied attendance migration 026 is accepted without enabling attendance or relaxing earlier history checks',async()=>{
+ const m=await instituteBridgeManifest(),old=rows(m.parentChildDeletion),next=rows(m.dailyRideAttendance);
+ assert.equal(next.length,21);assert.deepEqual(next.slice(0,20),old);
+ assert.deepEqual(next[20],{ordinal:21,name:'026-daily-ride-attendance',digest:'31651c912ac3a79e2b862986d988d59fe8cf2cdfe29c622f1ea1443579dc95d5'});
+ assert.equal(await verifyInstituteBridgeHistory(next),'daily-ride-attendance-21');
+ assert.equal(await verifyInstituteBridgeHistory(old),'parent-child-deletion-20');
+ assert.equal(await assertSchoolOfferReleaseHistory({query:async()=>({rows:next})},{directSchoolOffers:true}),'daily-ride-attendance-21');
+ await assert.rejects(verifyInstituteBridgeHistory([...old,{...next[20],digest:'0'.repeat(64)}]),{code:'SQL_STAGING_MIGRATION_DIGEST_MISMATCH'});
+});
 test('new ACL requires only existing grants plus direct issuance INSERT column; rejects missing grants',async()=>{
  let checks=[];const pool={query:async(_sql,[input])=>{checks=JSON.parse(input);return {rows:[{ready:true}]};}};
  await assertSchoolOfferReleaseAcl(pool);const old=checks;
