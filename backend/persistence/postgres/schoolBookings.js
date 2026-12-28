@@ -1,3 +1,4 @@
+import {broadcastNearbySchoolOffer} from './nearbyDispatchBroadcast.js';
 import {queueCaptainNotice} from './captainNotices.js';
 import {readParentSchoolOfferOutcomes,parentClosedSchoolOffer,validClosedOfferExpectation,matchesClosedOfferExpectation} from './parentSchoolOfferOutcome.js';
 import {randomBytes,createHash} from 'node:crypto';
@@ -41,7 +42,7 @@ function savedDetails(source,date){
 }
 
 /** Opt-in SQL-only router for /api/bookings. No listener/provider starts on import. */
-export function createSchoolBookingsRouter(pool,{authenticate,routeEstimator,directSchoolOffers=false,directSchoolOfferLedger=false,clock=()=>new Date(),providerTimeoutMs=10000}={}){
+export function createSchoolBookingsRouter(pool,{authenticate,routeEstimator,directSchoolOffers=false,directSchoolOfferLedger=false,nearbyDispatch=false,clock=()=>new Date(),providerTimeoutMs=10000}={}){
  if(typeof pool?.query!=='function'||typeof pool?.connect!=='function'||typeof authenticate!=='function')throw new TypeError('SQL pool and current-session authenticator are required');
  if(!Number.isSafeInteger(providerTimeoutMs)||providerTimeoutMs<1||providerTimeoutMs>30000)throw new TypeError('Invalid route timeout');
  const router=express.Router(),now=()=>{const d=new Date(clock());if(!Number.isFinite(+d))throw TypeError('Invalid booking clock');return d;};
@@ -147,7 +148,7 @@ export function createSchoolBookingsRouter(pool,{authenticate,routeEstimator,dir
    }
    const overlapping=others.filter(item=>{if(ended(item,date))return false;const began=item.serviceStartsAt?new Date(item.serviceStartsAt):item.startDate?new Date(item.startDate):date;const ends=item.serviceEndsAt?new Date(item.serviceEndsAt):monthEnd(began);return !Number.isFinite(+began)||!Number.isFinite(+ends)||(+began<+end&&+start<+ends);});
    if(overlappingBookingChildren(details.children,overlapping).length)throw problem('These children already have a booking in progress for this period. Open that booking to continue.',409,'BOOKING_CHILD_OVERLAP');
-   if(!direct){const result=await insertBooking(c,p,details,{startDate});await notice(c,p,result.booking,'BOOKING_REQUEST_SUBMITTED','Ride Request Sent','Your school ride request has been received. We will notify you when a driver is assigned.');return result;}
+   if(!direct){const result=await insertBooking(c,p,details,{startDate});if(nearbyDispatch){result.nearby=await broadcastNearbySchoolOffer(c,{parentId:p._id,booking:result.booking,request:result.request,date});if(result.nearby.broadcastCount)result.request={...(await c.query('SELECT * FROM asan_app.driverrequests WHERE "_id"=$1',[result.request._id])).rows[0],dispatchMode:'nearby'};}await notice(c,p,result.booking,'BOOKING_REQUEST_SUBMITTED','Ride Request Sent',nearbyDispatch&&result.nearby.broadcastCount?'Your request has been sent to nearby available Captains. We will notify you when one accepts.':'Your school ride request has been received. We will notify you when a driver is assigned.');return result;}
    const {booking,request}=await insertBooking(c,p,details,{startDate,driverId:target,status:'awaiting_driver'});
    const assigned=(await c.query('SELECT "_id","driverId" FROM asan_app.drivers WHERE "driverId"=$1 AND "vehicleType"=$2 AND status=\'approved\' AND "isActive" AND "deletedAt" IS NULL AND "accountSource"=\'individual\' AND "instituteId" IS NULL FOR SHARE',[target,details.quote.vehicleType.toLowerCase()])).rows;
    if(assigned.length!==1)throw problem('This ASAN ID is not available for this vehicle type.',409,'DIRECT_DRIVER_UNAVAILABLE');
@@ -162,7 +163,8 @@ export function createSchoolBookingsRouter(pool,{authenticate,routeEstimator,dir
    await notice(c,p,booking,'BOOKING_REQUEST_SUBMITTED','Ride Request Sent','Your school ride request has been sent to your selected driver. We will notify you when they respond.');
    return {booking,request:offered};
   });
-  res.status(201).json({success:true,message:direct?'Your offer is available to the selected Captain.':'Your request is in the institute review queue',data:{...data,targetDriverId:direct?target:null,offerSent:direct}});
+  const broadcastSent=Boolean(data.nearby?.broadcastCount);const safeRequest=broadcastSent?{...data.request,currentOfferDriverIds:[],offeredDriverIds:[]}:data.request;
+  res.status(201).json({success:true,message:direct?'Your offer is available to the selected Captain.':broadcastSent?'Request sent to nearby available Captains':'Your request is in the ASAN review queue',data:{...data,request:safeRequest,...(data.nearby?{nearby:{broadcastSent,expiresAt:data.nearby.expiresAt??null}}:{}),targetDriverId:direct?target:null,offerSent:direct}});
  }));
  // Return only verified driver labels connected to this authenticated parent's saved rides.
  // Never accept caller-supplied driver or parent IDs for this lookup.
@@ -191,10 +193,11 @@ export function createSchoolBookingsRouter(pool,{authenticate,routeEstimator,dir
   const ids=rows.map(b=>b._id),children=rows.length?(await pool.query('SELECT "_id",name,school,grade FROM asan_app.children WHERE "parentId"=$1 AND "_id"=ANY($2::text[])',[parentId,rows.map(b=>b.childId).filter(Boolean)])).rows:[],requests=rows.length?(await pool.query('SELECT "_id","bookingId",status,"matchingStatus","assignedDriverId","rejectionReason","offerExpiresAt" FROM asan_app.driverrequests WHERE "parentId"=$1 AND "bookingId"=ANY($2::text[])',[parentId,ids])).rows:[],payments=rows.length?(await pool.query('SELECT "_id","bookingId",amount,currency,status,"paymentId","paidAt",provider FROM asan_app.bookingpayments WHERE "parentId"=$1 AND "bookingId"=ANY($2::text[])',[parentId,ids])).rows:[];
   for(const payment of payments)payment.amount=Number(payment.amount);
   const outcomes=(directSchoolOffers||directSchoolOfferLedger)?await readParentSchoolOfferOutcomes(pool,parentId,ids):new Map();
+  const nearbyIds=nearbyDispatch&&ids.length?new Set((await pool.query('SELECT request_id FROM asan_app.nearby_dispatch_batches WHERE parent_id=$1 AND booking_id=ANY($2::text[])',[parentId,ids])).rows.map(x=>x.request_id)):new Set();
   const data=rows.map(row=>{
    const request=requests.find(r=>r._id===row.driverRequestId)??null;
    const closedOffer=parentClosedSchoolOffer(row,request,outcomes);
-   return {...row,childId:children.find(c=>c._id===row.childId)??null,driverRequestId:request?{...request,closedOffer}:null,paymentId:payments.find(p=>p._id===row.paymentId)??null};
+   return {...row,childId:children.find(c=>c._id===row.childId)??null,driverRequestId:request?{...request,closedOffer,...(nearbyIds.has(request._id)?{dispatchMode:'nearby'}:{})}:null,paymentId:payments.find(p=>p._id===row.paymentId)??null};
   });
   const last=rows.at(-1);res.json({success:true,data,pagination:{limit,hasMore:more,nextCursor:more?Buffer.from(JSON.stringify([last.createdAt??new Date(0),last._id])).toString('base64url'):null}});
  }));

@@ -1,3 +1,4 @@
+import {activeDispatchAvailabilitySQL} from '../../persistence/postgres/captainDispatchAvailability.js';
 import {randomUUID} from 'node:crypto';
 import {attendanceReminderTtl} from './attendanceReminderTtl.js';
 import {initializeApp,getApps,cert} from 'firebase-admin/app';
@@ -28,13 +29,25 @@ export async function verifyCaptainFcmBoundary(pool){
  const {rows:[acl]}=await pool.query(`SELECT has_column_privilege(current_user,'asan_app.notifications','notificationKey','SELECT') AS ready`);
  if(acl?.ready!==true)throw HOLD();
 }
-export function createCaptainFcmSupervisor(pool,{since,send,clock=()=>new Date(),timeoutMs=20000,intervalMs=5000,onError=()=>{}}){
+export function createCaptainFcmSupervisor(pool,{since,send,clock=()=>new Date(),timeoutMs=20000,intervalMs=5000,nearbyDispatch=false,onError=()=>{}}){
  if(typeof pool?.query!=='function'||typeof send!=='function'||!Number.isFinite(+since)||!Number.isSafeInteger(timeoutMs)||timeoutMs<1||timeoutMs>20000||!Number.isSafeInteger(intervalMs)||intervalMs<1000)throw HOLD();
  let closed=false,timer,active;
  async function runOnce(){
   const lease=randomUUID();
   const {rows:[job]}=await pool.query(`SELECT j.*,n."notificationKey" AS notification_key,n."createdAt" AS notice_created_at FROM asan_app.claim_captain_fcm_notice($1,$2) j LEFT JOIN asan_app.notifications n ON n."_id"=j.notice_id AND n."recipientType"='driver'`,[since,lease]);
   if(!job)return false;
+  let nearbyTtl=null;
+  if(!nearbyDispatch&&job.notification_key==='CAPTAIN_NEARBY_RIDE_REQUEST'){await pool.query('SELECT asan_app.finish_captain_fcm_notice($1,$2,$3)',[job.job_key,lease,'failed']);return true;}
+  if(nearbyDispatch&&job.notification_key==='CAPTAIN_NEARBY_RIDE_REQUEST'){
+   const date=new Date(clock());
+   const {rows:[offer]}=await pool.query(`SELECT x.expires_at FROM asan_app.notifications n JOIN asan_app.nearby_dispatch_recipients v ON v.offer_id=n.meta->>'sourceId'
+    JOIN asan_app.nearby_dispatch_batches x ON x.request_id=v.request_id JOIN asan_app.driverrequests r ON r."_id"=v.request_id JOIN asan_app.drivers d ON d."_id"=v.driver_id
+    JOIN asan_app.captain_dispatch_availability a ON a.driver_id=d."_id" JOIN asan_app.authsessions s ON s."_id"=a.session_id
+    WHERE n."_id"=$1 AND n.driver=v.driver_ref AND v.declined_at IS NULL AND x.state='open' AND x.expires_at>$2 AND r.status='Pending' AND r."matchingStatus"='Offered' AND r."currentOfferDriverIds" ? v.driver_ref
+    AND ${activeDispatchAvailabilitySQL('a','d','s','$2')}`,[job.notice_id,date]);
+   if(!offer){await pool.query('SELECT asan_app.finish_captain_fcm_notice($1,$2,$3)',[job.job_key,lease,'failed']);return true;}
+   nearbyTtl=Math.max(0,+new Date(offer.expires_at)-+date);
+  }
   const reminder=job.notification_key==='CAPTAIN_AVAILABILITY_CONFIRM';
   const ttl=reminder?attendanceReminderTtl(job.notice_created_at,clock()):null;
   if(reminder&&ttl===0){await pool.query('SELECT asan_app.finish_captain_fcm_notice($1,$2,$3)',[job.job_key,lease,'failed']);return true;}
@@ -43,7 +56,7 @@ export function createCaptainFcmSupervisor(pool,{since,send,clock=()=>new Date()
    if(!/^[a-f0-9]{24}$/.test(job.notice_id)||!Array.isArray(job.tokens)||!job.tokens.length||job.tokens.length>20||job.tokens.some(t=>typeof t!=='string'||!t||t.length>4096||/\s/.test(t)))throw HOLD();
    const preview=captainPushPreview(job.notification_key);
    const request={tokens:job.tokens,notification:{title:preview.title,body:preview.body},data:{notificationId:job.notice_id,notificationKey:typeof job.notification_key==='string'&&/^[A-Z0-9_]{1,80}$/.test(job.notification_key)?job.notification_key:'GENERAL',type:preview.type,recipientType:'driver'},android:{priority:'high',notification:{visibility:'private',channelId:preview.type==='emergency'?'captain_safety':'captain_updates',priority:preview.type==='emergency'?'max':'default'}},webpush:{fcmOptions:{link:'https://driver.asanrides.com/notifications'}}};
-   if(reminder){request.android.ttl=ttl;request.webpush.headers={TTL:String(ttl/1000)};}
+   if(reminder||nearbyTtl!==null){const value=reminder?ttl:nearbyTtl;request.android.ttl=value;request.webpush.headers={TTL:String(Math.floor(value/1000))};}
    const result=await Promise.race([Promise.resolve().then(()=>send(request)),new Promise((_,reject)=>{deadline=setTimeout(()=>reject(Error('PUSH_OUTCOME_UNKNOWN')),timeoutMs);deadline.unref?.();})]);
    if(Array.isArray(result?.responses)&&result.responses.length===job.tokens.length&&result.responses.every(r=>typeof r?.success==='boolean'))status=result.responses.some(r=>r.success)?'done':'failed';
   }catch{}finally{clearTimeout(deadline);}

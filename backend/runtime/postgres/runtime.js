@@ -1,3 +1,5 @@
+import {mountCaptainDispatchAvailability} from '../../persistence/postgres/captainDispatchAvailability.js';
+import {nearbyDispatchMode,createNearbyDispatchWorker,assertNearbyDispatchAcl} from './nearbyDispatchWorker.js';
 import {schoolOfferReleaseMode, directSchoolOfferReleaseMode, isSchoolOfferReleasePath, assertSchoolOfferReleaseAcl, assertDirectCreationAcl, assertSchoolOfferReleaseHistory, createSchoolOfferExpiry, mountSchoolOfferRelease} from './schoolOfferRelease.js';
 import {createPaymentSupervisor} from './paymentSupervisor.js';
 import {createParentFcmSupervisor,verifyParentFcmBoundary} from './parentFcm.js';
@@ -74,13 +76,13 @@ export async function startProductionPostgres(input,deps={}){
 
 async function startConfiguredStaging(config,{openPool=openNativePool,verifyDatabase=verifyNativeStagingDatabase,
  attachFeatures=attachPostgresFeatures,createHttpServer=createServer,preparePayments=prepareLivePaymentStartup,prepareInstituteEnrollmentDocuments}={}){
- let attendanceWorker;
+ let attendanceWorker,nearbyWorker;
  let supervisor,parentFcmWorker,captainFcmWorker,captainRegistrationCleanup,websiteEnquiryWorker,schoolReviewWorker,schoolOfferExpiry,pool,server,bundle,io,trackingSockets,documentService,closePromise,ready=false;
  function close(){
   if(closePromise)return closePromise;
   closePromise=(async()=>{ready=false;
   const drained=supervisor?.stop();
-  const attendanceDrained=attendanceWorker?.stop();
+  const attendanceDrained=attendanceWorker?.stop();const nearbyDrained=nearbyWorker?.stop();
   const pushDrained=parentFcmWorker?.stop(),captainPushDrained=captainFcmWorker?.stop();
   const drainedCaptainRegistration=captainRegistrationCleanup?.stop();
   const drainedSchoolReview=schoolReviewWorker?.stop();
@@ -89,7 +91,7 @@ async function startConfiguredStaging(config,{openPool=openNativePool,verifyData
   if(io)await new Promise(resolve=>io.close(resolve));
   if(server?.listening)await new Promise(resolve=>{const deadline=setTimeout(()=>server.closeAllConnections(),10000);deadline.unref();server.close(()=>{clearTimeout(deadline);resolve();});server.closeIdleConnections();});
   await drained;
-  await attendanceDrained;
+  await attendanceDrained;await nearbyDrained;
   await pushDrained;
   await captainPushDrained;
   await drainedSchoolReview;
@@ -125,7 +127,7 @@ async function startConfiguredStaging(config,{openPool=openNativePool,verifyData
   if(config.captainFcm){
    if(config.purpose!=='production'||config.deploymentTarget!=='render')throw fail('SQL_CAPTAIN_FCM_CONFIGURATION_INVALID');
    await verifyCaptainFcmBoundary(pool);
-   captainFcmWorker=createCaptainFcmSupervisor(pool,{...config.captainFcm,onError:code=>console.warn(code)});
+   captainFcmWorker=createCaptainFcmSupervisor(pool,{...config.captainFcm,nearbyDispatch:config.purpose==='production'&&nearbyDispatchMode(config.paymentEnv),onError:code=>console.warn(code)});
   }
   const parentNotificationReads=config.purpose==='production'&&config.parentNotificationReads===true;
   if(parentNotificationReads)await assertParentFeedReadAcl(pool);
@@ -134,8 +136,9 @@ async function startConfiguredStaging(config,{openPool=openNativePool,verifyData
   if(config.purpose==='production'&&config.tracking?.productionEnabled===true)await assertCaptainScreenAcl(pool,{notificationWrites:parentNotificationWrites});
   const schoolOffers=config.purpose==='production'&&config.schoolOffers===true;
   const directSchoolOffers=schoolOffers&&config.directSchoolOffers===true;
+  const nearbyDispatch=config.purpose==='production'&&nearbyDispatchMode(config.paymentEnv);
   let directSchoolOfferLedger=false;
-  if(schoolOffers){const history=await assertSchoolOfferReleaseHistory(pool,{directSchoolOffers});directSchoolOfferLedger=['direct-school-offers-19','parent-child-deletion-20','daily-ride-attendance-21'].includes(history);await assertSchoolOfferReleaseAcl(pool,{directMigrationPresent:directSchoolOfferLedger});if(directSchoolOffers)await assertDirectCreationAcl(pool);}
+  if(schoolOffers){const history=await assertSchoolOfferReleaseHistory(pool,{directSchoolOffers});directSchoolOfferLedger=['direct-school-offers-19','parent-child-deletion-20','daily-ride-attendance-21','nearby-captain-dispatch-22'].includes(history);const nearbyMigrationPresent=history==='nearby-captain-dispatch-22';if(nearbyDispatch&&!nearbyMigrationPresent)throw fail('SQL_NEARBY_DISPATCH_MIGRATION_REQUIRED');if(nearbyDispatch){if(!captainFcmWorker)throw fail('SQL_NEARBY_DISPATCH_FCM_REQUIRED');await assertNearbyDispatchAcl(pool);}await assertSchoolOfferReleaseAcl(pool,{directMigrationPresent:directSchoolOfferLedger});if(directSchoolOffers)await assertDirectCreationAcl(pool);}
   const payments=config.purpose==='production'&&config.paymentMode==='live'?await preparePayments(pool,config.paymentEnv):null;
   const app=express();app.disable('x-powered-by');app.set('trust proxy',false);
   app.use((req,res,next)=>{
@@ -199,7 +202,7 @@ async function startConfiguredStaging(config,{openPool=openNativePool,verifyData
   }
   const tracking=['isolated-staging','production'].includes(config.purpose)?config.tracking:undefined;
   const finance=config.purpose==='production'?{...(payments?.finance??{productionPaymentsDisabled:true}),
-   school:{routeEstimator:config.financeRouting?.school,directSchoolOffers,directSchoolOfferLedger},
+   school:{routeEstimator:config.financeRouting?.school,directSchoolOffers,directSchoolOfferLedger,nearbyDispatch},
    commute:{getRoute:config.financeRouting?.commute}}:undefined;
   const documentConfig=config.instituteEnrollmentDocuments;
   const documentsEnabled=config.purpose==='production'&&documentConfig?.enabled===true;
@@ -226,8 +229,9 @@ async function startConfiguredStaging(config,{openPool=openNativePool,verifyData
    captainRegistrationCleanup=createCaptainRegistrationCleanup(bundle.auth.driver.registration);
   }
   if(schoolOffers){
-   mountSchoolOfferRelease(app,pool,{...bundle.auth,directSchoolOffers});
+   mountSchoolOfferRelease(app,pool,{...bundle.auth,directSchoolOffers,nearbyDispatch});
    schoolOfferExpiry=createSchoolOfferExpiry(pool,bundle.auth,{directSchoolOffers});
+   if(nearbyDispatch){mountCaptainDispatchAvailability(app,pool,{sessions:bundle.auth.sessions});nearbyWorker=createNearbyDispatchWorker(pool,{sessions:bundle.auth.sessions,onError:code=>console.warn(code)});}
   }
   if(documentsEnabled){
    if(typeof documentSessionConfig?.verifyInstituteClaims!=='function')throw fail('SQL_INSTITUTE_DOCUMENT_SERVICE_INVALID');
@@ -258,7 +262,7 @@ async function startConfiguredStaging(config,{openPool=openNativePool,verifyData
   schoolReviewWorker?.start();
   websiteEnquiryWorker?.start();
   schoolOfferExpiry?.start();
-  attendanceWorker?.start();
+  attendanceWorker?.start();nearbyWorker?.start();
   trackingSockets?.start();
   ready=true;
   return Object.freeze({address:server.address(),close,scope:config.purpose,productionReady:false});

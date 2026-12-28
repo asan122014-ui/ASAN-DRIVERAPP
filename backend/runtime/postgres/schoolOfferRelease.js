@@ -1,3 +1,4 @@
+import {createNearbyBroadcastService} from '../../persistence/postgres/nearbyDispatchBroadcast.js';
 import {createSchoolOfferList} from '../../persistence/postgres/schoolOfferList.js';
 import {mountAdminDriverRequests} from '../../persistence/postgres/adminDriverRequests.js';
 import express from 'express';
@@ -32,7 +33,7 @@ export function parseLegacyDirectOfferAction(path){
  const match=/^\/api\/driver-request\/([a-f0-9]{24})-g1\/(accept|decline)$/.exec(path??'');
  return match?{requestId:match[1],generation:1,action:match[2]}:null;
 }
-export function mountSchoolOfferRelease(app,pool,{sessions,clock,directSchoolOffers=false}={}){
+export function mountSchoolOfferRelease(app,pool,{sessions,clock,directSchoolOffers=false,nearbyDispatch=false}={}){
  if(directSchoolOffers)mountAdminDriverRequests(app,pool,{sessions,clock,productionEnabled:true});
  // Legacy clients cannot safely consume a redacted offer or submit its generation.
  // Return a real empty list when none is assigned; require the current app otherwise.
@@ -41,13 +42,14 @@ export function mountSchoolOfferRelease(app,pool,{sessions,clock,directSchoolOff
  const directList=directSchoolOffers?createSchoolOfferList(pool,directOptions):null;
  const directAccept=directSchoolOffers?createSchoolOfferAcceptance(pool,directOptions):null;
  const directTerminal=directSchoolOffers?createSchoolOfferTerminal(pool,directOptions):null;
+ const nearby=nearbyDispatch?createNearbyBroadcastService(pool,{sessions,clock}):null;
  app.get('/api/driver-request/offers',async(req,res)=>{
   res.set('Cache-Control','private, no-store');
   const raw=req.get('authorization');
   const token=typeof raw==='string'&&raw.length<=8192&&/^Bearer ([A-Za-z0-9_.-]+)$/i.exec(raw)?.[1];
   if(!token)return res.status(401).json({success:false,code:'SCHOOL_OFFER_AUTH_REQUIRED'});
   try{
-   if(directList){const direct=await directList.list(token);if(direct.length)return res.json({success:true,data:direct.map(legacyDirectOfferDto)});}
+   if(directList){const direct=await directList.list(token);const broadcast=nearby?await nearby.list(token):[];if(direct.length||broadcast.length)return res.json({success:true,data:[...direct.map(x=>legacyDirectOfferDto(x)),...broadcast]});}
    const offers=await legacyList.list(token);
    if(!offers.length)return res.json({success:true,data:[]});
    return res.status(409).json({success:false,code:'SCHOOL_OFFER_APP_UPDATE_REQUIRED',message:'Update the Captain app to view and respond to your school offer.'});
@@ -64,6 +66,13 @@ export function mountSchoolOfferRelease(app,pool,{sessions,clock,directSchoolOff
   if(!route||(req.body!==undefined&&(req.body===null||Array.isArray(req.body)||typeof req.body!=='object'||Object.keys(req.body).length)))return res.status(400).json({success:false,code:'SCHOOL_OFFER_BODY_INVALID'});
   try{const value=route.action==='accept'?await directAccept.accept(token,route.requestId,route.generation):await directTerminal.decline(token,route.requestId,route.generation);return res.json({success:true,data:{...value,generation:route.generation}});}
   catch(e){const status=[401,403].includes(e?.status)?e.status:[404,409].includes(e?.status)?409:503;return res.status(status).json({success:false,code:'SCHOOL_OFFER_UNAVAILABLE',message:'This ride offer is unavailable. Refresh your requests.'});}
+ });
+ if(nearby)app.put(/^\/api\/driver-request\/[a-f0-9]{24}-nearby\/(?:accept|decline)$/,async(req,res)=>{
+  res.set('Cache-Control','private, no-store');const m=/^\/api\/driver-request\/([a-f0-9]{24})-nearby\/(accept|decline)$/.exec(req.originalUrl);
+  const token=/^Bearer ([^\s]{1,8192})$/i.exec(req.get('authorization')??'')?.[1];
+  if(!token)return res.status(401).json({success:false,code:'SCHOOL_OFFER_AUTH_REQUIRED'});
+  if(!m||req.body!==undefined&&(req.body===null||Array.isArray(req.body)||typeof req.body!=='object'||Object.keys(req.body).length))return res.status(400).json({success:false,code:'SCHOOL_OFFER_BODY_INVALID'});
+  try{return res.json({success:true,data:await nearby.act(token,m[1],m[2])});}catch(e){const status=[401,403,409].includes(e.status)?e.status:503;return res.status(status).json({success:false,code:'NEARBY_OFFER_UNAVAILABLE',message:status===409?'This ride is no longer available. Another Captain may have accepted it.':'Unable to respond to this request.'});}
  });
  const routes=express.Router({strict:true,caseSensitive:true});
  routes.use('/admin-queue',createSchoolOfferQueue(pool,{sessions}));
@@ -112,8 +121,8 @@ const required=Object.keys({...reads,...writes}).flatMap(table=>
 export async function assertSchoolOfferReleaseHistory(pool,{directSchoolOffers=false}={}){
  const {rows}=await pool.query('SELECT name,ordinal,digest FROM asan_app.runtime_migrations ORDER BY ordinal');
  const history=await verifyInstituteBridgeHistory(rows);
- if(!['school-offers-16','institute-enrollment-documents-17','website-enquiries-18','direct-school-offers-19','parent-child-deletion-20','daily-ride-attendance-21'].includes(history))throw fault('SQL_SCHOOL_OFFERS_MIGRATION_REQUIRED');
- if(directSchoolOffers&&!['direct-school-offers-19','parent-child-deletion-20','daily-ride-attendance-21'].includes(history))throw fault('SQL_DIRECT_SCHOOL_OFFERS_MIGRATION_REQUIRED');
+ if(!['school-offers-16','institute-enrollment-documents-17','website-enquiries-18','direct-school-offers-19','parent-child-deletion-20','daily-ride-attendance-21','nearby-captain-dispatch-22'].includes(history))throw fault('SQL_SCHOOL_OFFERS_MIGRATION_REQUIRED');
+ if(directSchoolOffers&&!['direct-school-offers-19','parent-child-deletion-20','daily-ride-attendance-21','nearby-captain-dispatch-22'].includes(history))throw fault('SQL_DIRECT_SCHOOL_OFFERS_MIGRATION_REQUIRED');
  return history;
 }
 export async function assertSchoolOfferReleaseAcl(pool,{directMigrationPresent=false}={}){
