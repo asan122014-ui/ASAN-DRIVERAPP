@@ -78,13 +78,14 @@ async function verifyNativeDatabase(pool,{expectedDatabase,expectedRole},manifes
   // Names are owned constants; missing schema/migration definitions reject boot.
   for(const table of required){const result=await client.query('SELECT to_regclass($1) IS NOT NULL AS present',['asan_app.'+table]);if(result.rows[0]?.present!==true)throw fault('SQL_STAGING_MIGRATIONS_MISSING');}
   const history=(await client.query('SELECT name,ordinal,digest FROM asan_app.runtime_migrations ORDER BY ordinal')).rows;
-  if(manifest===null)await verifyInstituteBridgeHistory(history);
+  let migrationState;
+  if(manifest===null)migrationState=await verifyInstituteBridgeHistory(history);
   else {
    const expected=await manifest();
    if(history.length!==expected.length||history.some((row,index)=>row.name!==expected[index].name||Number(row.ordinal)!==expected[index].ordinal||row.digest!==expected[index].digest))throw fault('SQL_STAGING_MIGRATION_DIGEST_MISMATCH');
   }
   const acl=(await client.query(`SELECT has_table_privilege(current_user,'asan_app.runtime_migrations','INSERT') OR has_table_privilege(current_user,'asan_app.runtime_migrations','UPDATE') OR has_table_privilege(current_user,'asan_app.runtime_migrations','DELETE') OR has_table_privilege(current_user,'asan_app.runtime_migrations','TRUNCATE') AS can_change_history`)).rows[0];
   if(acl?.can_change_history!==false)throw fault('SQL_STAGING_MIGRATION_PERMISSION_INVALID');
-  await client.query('ROLLBACK');return {databaseVerified:true,tlsVerified:true,leastPrivilegeVerified:true};
+  await client.query('ROLLBACK');return {databaseVerified:true,tlsVerified:true,leastPrivilegeVerified:true,...(migrationState?{migrationState}:{})};
  }catch(error){await client.query('ROLLBACK').catch(()=>{});throw error;}finally{client.release();}
 }

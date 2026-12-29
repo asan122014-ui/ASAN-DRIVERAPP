@@ -22,6 +22,7 @@ import {freshIdentityPresent} from './freshStageRuntime.js';
 import {freshAppStagingConfig,verifyFreshAppStagingDatabase} from './freshAppStaging.js';
 import {prepareLivePaymentStartup} from './livePaymentStartup.js';
 import {productionPaymentMode} from './productionPaymentMode.js';
+import {manualWalletMode,assertManualWalletAcl} from './manualWalletAcl.js';
 import {getHealthStatus} from '../../services/healthStatus.js';
 import {assertDailyAttendanceAcl,mountDailyRideAttendance,createAttendanceSupervisor} from '../../persistence/postgres/dailyRideAttendance.js';
 import {assertWebsiteEnquiryAcl,createWebsiteEnquirySupervisor,mountWebsiteEnquiries} from './websiteEnquiries.js';
@@ -105,7 +106,13 @@ async function startConfiguredStaging(config,{openPool=openNativePool,verifyData
  }
  try{
   pool=await openPool(config.database);
-  await verifyDatabase(pool,config.database);
+  const verifiedDatabase=await verifyDatabase(pool,config.database);
+  const requestedWallet=config.purpose==='production'?manualWalletMode(config.paymentEnv):'disabled';
+  const walletMigrated=verifiedDatabase?.migrationState==='manual-wallet-23';
+  // Once migration is present, history remains readable even when requests are shut off.
+  if(requestedWallet!=='disabled'&&!walletMigrated)throw fail('SQL_MANUAL_WALLET_MIGRATION_REQUIRED');
+  if(walletMigrated&&config.purpose==='production')await assertManualWalletAcl(pool);
+  const walletMode=walletMigrated?(requestedWallet==='enabled'?'enabled':'read_only'):'disabled';
   if(config.purpose==='production'&&config.auth?.driver?.registrationStorage)await assertCaptainRegistrationAcl(pool);
   const schoolReview=config.schoolReview;
   if(schoolReview?.enabled===true){
@@ -138,7 +145,8 @@ async function startConfiguredStaging(config,{openPool=openNativePool,verifyData
   const directSchoolOffers=schoolOffers&&config.directSchoolOffers===true;
   const nearbyDispatch=config.purpose==='production'&&nearbyDispatchMode(config.paymentEnv);
   let directSchoolOfferLedger=false;
-  if(schoolOffers){const history=await assertSchoolOfferReleaseHistory(pool,{directSchoolOffers});directSchoolOfferLedger=['direct-school-offers-19','parent-child-deletion-20','daily-ride-attendance-21','nearby-captain-dispatch-22'].includes(history);const nearbyMigrationPresent=history==='nearby-captain-dispatch-22';if(nearbyDispatch&&!nearbyMigrationPresent)throw fail('SQL_NEARBY_DISPATCH_MIGRATION_REQUIRED');if(nearbyDispatch){if(!captainFcmWorker)throw fail('SQL_NEARBY_DISPATCH_FCM_REQUIRED');await assertNearbyDispatchAcl(pool);}await assertSchoolOfferReleaseAcl(pool,{directMigrationPresent:directSchoolOfferLedger});if(directSchoolOffers)await assertDirectCreationAcl(pool);}
+  if(schoolOffers){const history=await assertSchoolOfferReleaseHistory(pool,{directSchoolOffers});directSchoolOfferLedger=['direct-school-offers-19','parent-child-deletion-20','daily-ride-attendance-21','nearby-captain-dispatch-22','manual-wallet-23'].includes(history);const nearbyMigrationPresent=['nearby-captain-dispatch-22','manual-wallet-23'].includes(history);if(nearbyDispatch&&!nearbyMigrationPresent)throw fail('SQL_NEARBY_DISPATCH_MIGRATION_REQUIRED');if(nearbyDispatch){if(!captainFcmWorker)throw fail('SQL_NEARBY_DISPATCH_FCM_REQUIRED');await assertNearbyDispatchAcl(pool);}await assertSchoolOfferReleaseAcl(pool,{directMigrationPresent:directSchoolOfferLedger});if(directSchoolOffers)await assertDirectCreationAcl(pool);}
+  if(walletMode==='enabled'&&(config.paymentMode!=='live'||!captainFcmWorker))throw fail('SQL_MANUAL_WALLET_REQUIRES_LIVE_LEDGER_AND_CAPTAIN_FCM');
   const payments=config.purpose==='production'&&config.paymentMode==='live'?await preparePayments(pool,config.paymentEnv):null;
   const app=express();app.disable('x-powered-by');app.set('trust proxy',false);
   app.use((req,res,next)=>{
@@ -202,6 +210,7 @@ async function startConfiguredStaging(config,{openPool=openNativePool,verifyData
   }
   const tracking=['isolated-staging','production'].includes(config.purpose)?config.tracking:undefined;
   const finance=config.purpose==='production'?{...(payments?.finance??{productionPaymentsDisabled:true}),
+   manualWalletMode:walletMode,manualWalletProductionReady:walletMigrated,
    school:{routeEstimator:config.financeRouting?.school,directSchoolOffers,directSchoolOfferLedger,nearbyDispatch},
    commute:{getRoute:config.financeRouting?.commute}}:undefined;
   const documentConfig=config.instituteEnrollmentDocuments;

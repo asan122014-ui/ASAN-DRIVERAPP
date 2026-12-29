@@ -6,6 +6,9 @@ import {createBookingCheckoutRouter} from './bookingCheckout.js';
 import {createInstituteInvoiceCheckoutRouter} from './instituteInvoiceCheckout.js';
 import {createPostgresBillingInvoices} from './billingInvoices.js';
 import {createPostgresPayoutLedger} from './payoutLedger.js';
+import {createCaptainManualWithdrawals} from './captainManualWithdrawals.js';
+import {queueCaptainNotice} from './captainNotices.js';
+import {createHash} from 'node:crypto';
 import {createBookingActivation} from './bookingActivation.js';
 
 const held=(_req,res)=>res.status(501).json({success:false,code:'POSTGRES_FINANCE_ROUTE_HOLD',message:'This operation is not enabled in the PostgreSQL backend.'});
@@ -46,7 +49,12 @@ export function preparePostgresFinance(pool,{auth,config,simpleRecords}){
     (!disabled&&!live&&config?.testOnly!==true))throw new TypeError('Explicit payment mode and authentication required');
  const {sessions}=auth,authApi={sessions,authenticate:sessions.verifyAccess};
  const billing=createPostgresBillingInvoices(pool,{sessions,clock:config.clock});
- const payouts=createPostgresPayoutLedger(pool,{sessions,clock:config.clock,resolveProof:config.resolvePayoutProof,paymentEnvironment:environment,restrictedPayoutWrites:live||disabled,restrictedCheckoutLocks:live});
+ const payouts=createPostgresPayoutLedger(pool,{sessions,clock:config.clock,resolveProof:config.resolvePayoutProof,paymentEnvironment:environment,restrictedPayoutWrites:live||disabled||config.manualWalletSandbox===true,restrictedCheckoutLocks:live});
+ const manualWallet=createCaptainManualWithdrawals(pool,{sessions,paymentEnvironment:environment,clock:config.clock,enabled:(config.testOnly===true&&config.manualWalletSandbox===true&&!live&&!disabled)||(live&&config.manualWalletMode==='enabled'&&config.manualWalletProductionReady===true),
+ readOnly:environment==='production'&&config.manualWalletMode==='read_only'&&config.manualWalletProductionReady===true,productionReady:config.manualWalletProductionReady===true,
+ onDone:async(c,row)=>{const driver=(await c.query('SELECT "driverId" FROM asan_app.drivers WHERE "_id"=$1',[row.driver_id])).rows[0];
+ if(!driver?.driverId)throw Error('Withdrawal owner unavailable');
+ await queueCaptainNotice(c,{driverRef:driver.driverId,key:'CAPTAIN_PAYOUT_PROCESSED',sourceId:createHash('sha256').update(row.id).digest('hex').slice(0,24),at:row.updated_at,detail:'Your manual withdrawal has been marked paid. View the recorded transfer reference in Payments.'});}});
  const school=createSchoolBookingsRouter(pool,{clock:config.clock,...config.school,...authApi});
  const commute=createCommuteBookingsRouter(pool,{now:config.clock,...config.commute,...authApi});
  const gateway=config.gateway;
@@ -67,7 +75,7 @@ export function preparePostgresFinance(pool,{auth,config,simpleRecords}){
   const mountAt=(path,...routers)=>app.use(path,noStore,body,...routers.filter(Boolean),held,parserErrors);
   mountAt('/api/bookings',commute,school);
   mountAt('/api/booking-payments',checkout);
-  mountAt('/api/invoices',payouts.router,invoiceCheckout,billing.invoiceRouter);
+  mountAt('/api/invoices',manualWallet.router,payouts.router,invoiceCheckout,billing.invoiceRouter);
   mountAt('/api/institute/finance',billing.instituteFinanceRouter);
   mountAt('/api/admin/billing',createBillingSettingsRouter(simpleRecords,sessions));
   mountAt('/api/child-location-changes',createParentLocationChangesRouter(pool,{sessions}),createAdminLocationChangesRouter(pool,{sessions}));
