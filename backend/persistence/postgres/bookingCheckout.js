@@ -1,4 +1,5 @@
 import express from 'express';
+import {assertRenewalCheckout} from './schoolRenewalOffers.js';
 import {hasLifetimeParentCoupon,validParentCoupon} from '../../services/parentPaymentCoupon.js';
 import {monthEnd,bookingServicePeriod} from '../../services/paymentRules.js';
 import {queueBookingNotice} from './bookingActivation.js';
@@ -32,7 +33,7 @@ function quoteAmount(booking){
 
 
 // Opt-in local composition. All gateway behavior is supplied explicitly; never loads credentials/providers.
-export function createBookingCheckout(pool,{sessions,authenticate=sessions?.verifyAccess,gateway,environment,keyId,onCaptured,finalizeCaptured=onCaptured,clock=()=>new Date(),providerTimeoutMs=10000,checkoutLimit=30,restrictedCheckoutLocks=false}={}){
+export function createBookingCheckout(pool,{sessions,authenticate=sessions?.verifyAccess,gateway,environment,keyId,onCaptured,finalizeCaptured=onCaptured,clock=()=>new Date(),providerTimeoutMs=10000,checkoutLimit=30,restrictedCheckoutLocks=false,renewalGate=false}={}){
  if(typeof pool?.query!=='function'||typeof pool?.connect!=='function'||typeof authenticate!=='function')throw TypeError('Owned SQL pool and current Parent session verifier required');
  if(!['sandbox','production'].includes(environment)||typeof keyId!=='string'||!(environment==='sandbox'?/^rzp_test_[A-Za-z0-9]+$/:/^rzp_live_[A-Za-z0-9]+$/).test(keyId))throw TypeError('Explicit matching gateway mode and key ID required');
  if(!gateway||['createOrder','inspectOrder','verifyCheckoutSignature'].some(k=>typeof gateway[k]!=='function'))throw TypeError('An explicit verified gateway adapter is required');
@@ -68,8 +69,9 @@ export function createBookingCheckout(pool,{sessions,authenticate=sessions?.veri
   if(+period.endsAt<=+date)throw err('The selected monthly service period has ended. Cancel this unpaid request and book again with a new start date.',409,'BOOKING_SERVICE_PERIOD_ENDED');
   return period;
  }
- async function available(client,booking){
+ async function available(client,booking,{capturedReceipt=false}={}){
   if(booking.status!=='awaiting_payment'||!booking.assignedDriverId||booking.couponAppliedAt||booking.paidAt)throw err('Payment is available after the driver accepts.');
+  if(renewalGate&&!capturedReceipt)await assertRenewalCheckout(client,booking,now());
   servicePeriod(booking,now());
   const driver=(await (restrictedCheckoutLocks?client.query('SELECT "_id" FROM asan_app.lock_checkout_booking_driver($1,$2)',[booking._id,booking.parentId]):client.query('SELECT "_id" FROM asan_app.active_drivers WHERE "driverId"=$1 AND status=\'approved\' AND "isActive"=true AND "accountSource"=\'individual\' AND "instituteId" IS NULL FOR SHARE',[booking.assignedDriverId]))).rows[0];
   if(!driver)throw err('The assigned driver is not currently eligible for this booking.');
@@ -173,7 +175,7 @@ export function createBookingCheckout(pool,{sessions,authenticate=sessions?.veri
     return {paid:false,status};
    }
    if(booking.status!=='awaiting_payment'||booking.couponAppliedAt||booking.paidAt||!PENDING.has(payment.status)||!finalizeCaptured){await client.query("UPDATE asan_app.booking_checkout_intents SET state='blocked',provider_payment_id=$2,updated_at=$3 WHERE intent_id=$1",[intent.intent_id,receipt.id,now()]);return {held:true};}
-   await available(client,booking);
+   await available(client,booking,{capturedReceipt:true});
    const date=now();
    const updated=(await client.query("UPDATE asan_app.bookingpayments SET status='PAID',\"paymentId\"=$2,\"paidAt\"=$3,\"updatedAt\"=$3 WHERE \"_id\"=$1 RETURNING *",[payment._id,receipt.id,date])).rows[0];
    await finalizeCaptured(client,{booking,payment:updated,actor,receipt,captured:receipt,now:date});

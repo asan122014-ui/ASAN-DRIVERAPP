@@ -1,3 +1,4 @@
+import {assertAcceptedRenewal,renewalOffersForParent} from './schoolRenewalOffers.js';
 import {broadcastNearbySchoolOffer} from './nearbyDispatchBroadcast.js';
 import {queueCaptainNotice} from './captainNotices.js';
 import {readParentSchoolOfferOutcomes,parentClosedSchoolOffer,validClosedOfferExpectation,matchesClosedOfferExpectation} from './parentSchoolOfferOutcome.js';
@@ -42,7 +43,7 @@ function savedDetails(source,date){
 }
 
 /** Opt-in SQL-only router for /api/bookings. No listener/provider starts on import. */
-export function createSchoolBookingsRouter(pool,{authenticate,routeEstimator,directSchoolOffers=false,directSchoolOfferLedger=false,nearbyDispatch=false,clock=()=>new Date(),providerTimeoutMs=10000}={}){
+export function createSchoolBookingsRouter(pool,{authenticate,routeEstimator,directSchoolOffers=false,directSchoolOfferLedger=false,nearbyDispatch=false,renewalGate=false,renewalsEnabled=false,clock=()=>new Date(),providerTimeoutMs=10000}={}){
  if(typeof pool?.query!=='function'||typeof pool?.connect!=='function'||typeof authenticate!=='function')throw new TypeError('SQL pool and current-session authenticator are required');
  if(!Number.isSafeInteger(providerTimeoutMs)||providerTimeoutMs<1||providerTimeoutMs>30000)throw new TypeError('Invalid route timeout');
  const router=express.Router(),now=()=>{const d=new Date(clock());if(!Number.isFinite(+d))throw TypeError('Invalid booking clock');return d;};
@@ -194,10 +195,11 @@ export function createSchoolBookingsRouter(pool,{authenticate,routeEstimator,dir
   for(const payment of payments)payment.amount=Number(payment.amount);
   const outcomes=(directSchoolOffers||directSchoolOfferLedger)?await readParentSchoolOfferOutcomes(pool,parentId,ids):new Map();
   const nearbyIds=nearbyDispatch&&ids.length?new Set((await pool.query('SELECT request_id FROM asan_app.nearby_dispatch_batches WHERE parent_id=$1 AND booking_id=ANY($2::text[])',[parentId,ids])).rows.map(x=>x.request_id)):new Set();
+  const renewalOffers=renewalGate?await renewalOffersForParent(pool,parentId,ids,now()):new Map();
   const data=rows.map(row=>{
    const request=requests.find(r=>r._id===row.driverRequestId)??null;
    const closedOffer=parentClosedSchoolOffer(row,request,outcomes);
-   return {...row,childId:children.find(c=>c._id===row.childId)??null,driverRequestId:request?{...request,closedOffer,...(nearbyIds.has(request._id)?{dispatchMode:'nearby'}:{})}:null,paymentId:payments.find(p=>p._id===row.paymentId)??null};
+   return {...row,...(renewalGate?{renewalWorkflow:renewalsEnabled?'enabled':'held',renewalOffer:renewalOffers.get(row._id)??null}:{}),childId:children.find(c=>c._id===row.childId)??null,driverRequestId:request?{...request,closedOffer,...(nearbyIds.has(request._id)?{dispatchMode:'nearby'}:{})}:null,paymentId:payments.find(p=>p._id===row.paymentId)??null};
   });
   const last=rows.at(-1);res.json({success:true,data,pagination:{limit,hasMore:more,nextCursor:more?Buffer.from(JSON.stringify([last.createdAt??new Date(0),last._id])).toString('base64url'):null}});
  }));
@@ -210,7 +212,9 @@ export function createSchoolBookingsRouter(pool,{authenticate,routeEstimator,dir
   return {success:true,message,data:updated};
  }))));
  router.post('/mine/:id/renew',handler(async(req,res)=>res.json(await tx(req,async(c,p)=>{
-  const source=await booking(c,p._id,req.params.id),existing=(await c.query('SELECT * FROM asan_app.bookings WHERE "parentId"=$1 AND "renewedFromBookingId"=$2 FOR UPDATE',[p._id,source._id])).rows[0];
+  const source=await booking(c,p._id,req.params.id);
+  if(renewalGate){if(!renewalsEnabled)throw held('Renewal is temporarily unavailable.');await assertAcceptedRenewal(c,source,now());}
+  const existing=(await c.query('SELECT * FROM asan_app.bookings WHERE "parentId"=$1 AND "renewedFromBookingId"=$2 FOR UPDATE',[p._id,source._id])).rows[0];
   if(existing){if(existing.status==='cancelled')throw problem('This renewal was cancelled. Please book a new ride.',409);return {success:true,data:{booking:existing},message:'Your previous ride details are ready for payment.'};}
   const date=now(),details=savedDetails(source,date),driver=(await c.query(`SELECT 1 FROM asan_app.drivers WHERE "driverId"=$1 AND status='approved' AND "accountSource"='individual' AND "isActive"=true AND "deletedAt" IS NULL FOR SHARE`,[source.assignedDriverId])).rows[0];if(!driver)throw problem('Your previous driver is no longer available. Please book a new ride.',409);
   const others=(await c.query('SELECT * FROM asan_app.bookings WHERE "parentId"=$1 AND "_id"<>$2 AND status=ANY($3::text[]) ORDER BY "_id" LIMIT 501 FOR UPDATE',[p._id,source._id,ongoing])).rows;if(others.length>500)throw held('Too many concurrent bookings require review.');

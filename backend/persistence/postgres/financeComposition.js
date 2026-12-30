@@ -61,7 +61,7 @@ export function preparePostgresFinance(pool,{auth,config,simpleRecords}){
  const keyId=config.keyId;
  const keyPattern=live?/^rzp_live_[A-Za-z0-9]+$/:/^rzp_test_[A-Za-z0-9]+$/;
  if(gateway&&!(typeof keyId==='string'&&keyPattern.test(keyId)))throw new TypeError('Payment key must match the selected mode');
- const common={...authApi,gateway,keyId,environment,clock:config.clock,restrictedCheckoutLocks:live};
+ const common={...authApi,gateway,keyId,environment,clock:config.clock,restrictedCheckoutLocks:live,renewalGate:config.renewalGate===true};
  const finalizeCaptured=createBookingActivation({ensureBookingPayouts:payouts.ensureBookingPayouts,restrictedCheckoutLocks:live});
  const checkout=gateway?createBookingCheckoutRouter(pool,{...common,finalizeCaptured,onCaptured:finalizeCaptured}):null;
  const invoiceCheckout=gateway?createInstituteInvoiceCheckoutRouter(pool,common):null;
