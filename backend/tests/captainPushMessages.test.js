@@ -19,6 +19,8 @@ test('all event types use private FCM preview with no customer details or raw me
   assert.equal(await worker.runOnce(),true);
   assert.equal(sent[0].notification.title,captainPushPreview(key).title);
   assert.equal(sent[0].android.notification.visibility,'private');
+  assert.equal(sent[0].android.notification.channelId,captainPushPreview(key).type==='emergency'?'captain_safety':'asan_captain_updates_v2');
+  assert.equal(sent[0].android.notification.sound,'notification_sound');
   assert.equal(sent[0].data.recipientType,'driver');
   assert.equal(sent[0].data.notificationKey,key);
   assert.doesNotMatch(JSON.stringify(sent[0]),/DO NOT EXPOSE/);
