@@ -42,7 +42,7 @@ export function createParentFcmSupervisor(pool,{since,send,clock=()=>new Date(),
   try{
    if(!/^[a-f0-9]{24}$/.test(job.notice_id)||!Array.isArray(job.tokens)||!job.tokens.length||job.tokens.length>20||job.tokens.some(t=>typeof t!=='string'||!t||t.length>4096||/\s/.test(t)))throw HOLD();
    const preview=parentPushPreview(job.notification_key);
-   const request={tokens:job.tokens,notification:{title:preview.title,body:preview.body},data:{notificationId:job.notice_id,type:preview.type,recipientType:'parent'},android:{priority:'high',notification:{visibility:'private',channelId:'default',priority:preview.type==='emergency'?'max':'default'}},webpush:{fcmOptions:{link:'https://parent.asanrides.com/notification/'+job.notice_id}}};
+   const request={tokens:job.tokens,notification:{title:preview.title,body:preview.body},data:{notificationId:job.notice_id,type:preview.type,recipientType:'parent'},android:{priority:'high',notification:{visibility:'private',channelId:'asan_parent_updates_v2',sound:'notification_sound',priority:preview.type==='emergency'?'max':'default'}},webpush:{fcmOptions:{link:'https://parent.asanrides.com/notification/'+job.notice_id}}};
    if(reminder){request.android.ttl=ttl;request.webpush.headers={TTL:String(ttl/1000)};}
    const result=await Promise.race([Promise.resolve().then(()=>send(request)),new Promise((_,reject)=>{deadline=setTimeout(()=>reject(Error('PUSH_OUTCOME_UNKNOWN')),timeoutMs);deadline.unref?.();})]);
    if(Array.isArray(result?.responses)&&result.responses.length===job.tokens.length&&result.responses.every(r=>typeof r?.success==='boolean'))status=result.responses.some(r=>r.success)?'done':'failed';
