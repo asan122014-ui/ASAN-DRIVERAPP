@@ -108,7 +108,7 @@ async function startConfiguredStaging(config,{openPool=openNativePool,verifyData
   pool=await openPool(config.database);
   const verifiedDatabase=await verifyDatabase(pool,config.database);
   const requestedWallet=config.purpose==='production'?manualWalletMode(config.paymentEnv):'disabled';
-  const walletMigrated=verifiedDatabase?.migrationState==='manual-wallet-23';
+  const walletMigrated=['manual-wallet-23','school-renewals-24','cashfree-25'].includes(verifiedDatabase?.migrationState);
   // Once migration is present, history remains readable even when requests are shut off.
   if(requestedWallet!=='disabled'&&!walletMigrated)throw fail('SQL_MANUAL_WALLET_MIGRATION_REQUIRED');
   if(walletMigrated&&config.purpose==='production')await assertManualWalletAcl(pool);
@@ -145,7 +145,7 @@ async function startConfiguredStaging(config,{openPool=openNativePool,verifyData
   const directSchoolOffers=schoolOffers&&config.directSchoolOffers===true;
   const nearbyDispatch=config.purpose==='production'&&nearbyDispatchMode(config.paymentEnv);
   let directSchoolOfferLedger=false;
-  if(schoolOffers){const history=await assertSchoolOfferReleaseHistory(pool,{directSchoolOffers});directSchoolOfferLedger=['direct-school-offers-19','parent-child-deletion-20','daily-ride-attendance-21','nearby-captain-dispatch-22','manual-wallet-23'].includes(history);const nearbyMigrationPresent=['nearby-captain-dispatch-22','manual-wallet-23'].includes(history);if(nearbyDispatch&&!nearbyMigrationPresent)throw fail('SQL_NEARBY_DISPATCH_MIGRATION_REQUIRED');if(nearbyDispatch){if(!captainFcmWorker)throw fail('SQL_NEARBY_DISPATCH_FCM_REQUIRED');await assertNearbyDispatchAcl(pool);}await assertSchoolOfferReleaseAcl(pool,{directMigrationPresent:directSchoolOfferLedger});if(directSchoolOffers)await assertDirectCreationAcl(pool);}
+  if(schoolOffers){const history=await assertSchoolOfferReleaseHistory(pool,{directSchoolOffers});directSchoolOfferLedger=['direct-school-offers-19','parent-child-deletion-20','daily-ride-attendance-21','nearby-captain-dispatch-22','manual-wallet-23','school-renewals-24','cashfree-25'].includes(history);const nearbyMigrationPresent=['nearby-captain-dispatch-22','manual-wallet-23','school-renewals-24','cashfree-25'].includes(history);if(nearbyDispatch&&!nearbyMigrationPresent)throw fail('SQL_NEARBY_DISPATCH_MIGRATION_REQUIRED');if(nearbyDispatch){if(!captainFcmWorker)throw fail('SQL_NEARBY_DISPATCH_FCM_REQUIRED');await assertNearbyDispatchAcl(pool);}await assertSchoolOfferReleaseAcl(pool,{directMigrationPresent:directSchoolOfferLedger});if(directSchoolOffers)await assertDirectCreationAcl(pool);}
   if(walletMode==='enabled'&&(config.paymentMode!=='live'||!captainFcmWorker))throw fail('SQL_MANUAL_WALLET_REQUIRES_LIVE_LEDGER_AND_CAPTAIN_FCM');
   const payments=config.purpose==='production'&&config.paymentMode==='live'?await preparePayments(pool,config.paymentEnv):null;
   const app=express();app.disable('x-powered-by');app.set('trust proxy',false);
