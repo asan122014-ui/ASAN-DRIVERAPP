@@ -15,14 +15,14 @@ export function payoutPaise(value){
 }
 const rupees=paise=>String(Math.floor(paise/100))+'.'+String(paise%100).padStart(2,'0');
 const bearer=req=>{const match=/^Bearer\s+([^\s]+)$/i.exec(req.get('authorization')??'');if(!match||match[1].length>8192)throw fail('Sign in again.',401,'SESSION_INVALID');return match[1];};
-const dto=row=>({_id:row._id,id:row._id,invoiceId:row.invoiceId??null,bookingId:row.bookingId??null,driverId:row.driverId,installment:row.installment,amount:Number(row.amount),amountPaise:payoutPaise(row.amount),status:row.status,paidAt:row.paidAt??null,proofAvailable:Boolean(row.proof),createdAt:row.createdAt??null,updatedAt:row.updatedAt??null,payoutType:'service',sourceStatus:row.sourceHash?'attested_snapshot':'needs_review'});
+const dto=row=>({_id:row._id,id:row._id,invoiceId:row.invoiceId??null,bookingId:row.bookingId??null,driverId:row.driverId,installment:row.installment,amount:Number(row.amount),amountPaise:payoutPaise(row.amount),status:row.status,paidAt:row.paidAt??null,proofAvailable:Boolean(row.proof),createdAt:row.createdAt??null,updatedAt:row.updatedAt??null,payoutType:'service',sourceStatus:row.sourceHash?'attested_snapshot':'needs_review',collectionProvider:row.collectionProvider??null,collectionSettlementStatus:row.collectionSettlementStatus??null});
 
 /** SQL-only manual ledger: never remits money, contacts a provider or starts a worker.
  * resolveProof must read an immutable, privately owned SQL upload receipt on the
  * supplied transaction client; it must not accept a caller's raw storage URL. */
-export function createPostgresPayoutLedger(pool,{sessions,clock=Date.now,resolveProof,paymentEnvironment='production',restrictedPayoutWrites=false,restrictedCheckoutLocks=false}={}){
+export function createPostgresPayoutLedger(pool,{sessions,clock=Date.now,resolveProof,paymentEnvironment='production',restrictedPayoutWrites=false,restrictedCheckoutLocks=false,allowCashfreeSandbox=false,allowCashfreeLive=false}={}){
  if(!pool?.query||!pool?.connect||!sessions?.verifyAccess)throw TypeError('An owned SQL pool and strict SQL sessions are required');
- if(!['production','sandbox'].includes(paymentEnvironment))throw TypeError('Explicit payment environment required');
+ if(!['production','sandbox'].includes(paymentEnvironment)||allowCashfreeSandbox&&(paymentEnvironment!=='sandbox'||restrictedCheckoutLocks)||allowCashfreeLive&&(paymentEnvironment!=='production'||!restrictedCheckoutLocks||!restrictedPayoutWrites||allowCashfreeSandbox))throw TypeError('Explicit payment environment required');
  const router=express.Router();
  const date=()=>{const d=new Date(clock());if(!Number.isFinite(+d))throw TypeError('Invalid clock');return d;};
  async function tx(work){const c=await pool.connect();try{await c.query('BEGIN');const value=await work(c);await c.query('COMMIT');return value;}catch(error){await c.query('ROLLBACK').catch(()=>{});throw error;}finally{c.release();}}
@@ -38,7 +38,12 @@ export function createPostgresPayoutLedger(pool,{sessions,clock=Date.now,resolve
   if(!b||b.parentId!==preflight.parentId)throw fail('The booking owner changed during reconciliation.');
   if(!b||!['active','expired'].includes(b.status)||!id(b.paymentId)||b.couponAppliedAt||b.couponCode)throw fail('This booking has no confirmed payable source.');
   const p=(await c.query('SELECT * FROM asan_app.bookingpayments WHERE "_id"=$1'+(lock?' FOR SHARE':''),[b.paymentId])).rows[0];
-  if(!p||p.bookingId!==b._id||p.parentId!==b.parentId||p.status!=='PAID'||p.provider!=='razorpay'||p.environment!==paymentEnvironment||p.currency!=='INR'||!p.paymentId||!p.orderId||!p.paidAt)throw fail('Captured booking payment must be reconciled before payout.');
+  if(!p||p.bookingId!==b._id||p.parentId!==b.parentId||p.status!=='PAID'||!(p.provider==='razorpay'||p.provider==='cashfree'&&(allowCashfreeSandbox===true&&p.environment==='sandbox'||allowCashfreeLive===true&&p.environment==='production'))||p.environment!==paymentEnvironment||p.currency!=='INR'||!p.paymentId||!p.orderId||!p.paidAt)throw fail('Captured booking payment must be reconciled before payout.');
+  if(p.provider==='cashfree'){
+   const prefix=allowCashfreeLive?'cashfree_live_':'cashfree_sandbox_';
+   const claim=(await c.query(`SELECT c.intent_id FROM asan_app.${prefix}capture_claims c JOIN asan_app.${prefix}checkout_refs r ON r.intent_id=c.intent_id JOIN asan_app.booking_checkout_intents i ON i.intent_id=r.booking_intent_id WHERE i.booking_id=$1 AND i.payment_id=$2 AND c.provider_order_id=$3 AND c.provider_payment_id=$4 AND c.amount_paise=$5 AND i.environment=$6 AND r.environment=$6`,[b._id,p._id,p.orderId,p.paymentId,payoutPaise(p.amount),paymentEnvironment])).rows[0];
+   if(!claim)throw fail('Cashfree capture requires verified ownership before payout.');
+  }
   const amount=payoutPaise(b.quote?.distanceCharge),total=payoutPaise(b.quote?.totalMonthly);
   if(amount<=0||total<amount||payoutPaise(p.amount)!==total||payoutPaise(p.quoteSnapshot?.distanceCharge)!==amount||payoutPaise(p.quoteSnapshot?.totalMonthly)!==total)throw fail('Payment amount or locked fare snapshot needs review.');
   if(typeof b.assignedDriverId!=='string'||!/^[A-Z0-9][A-Z0-9-]{2,49}$/.test(b.assignedDriverId))throw fail('The booking driver link needs review.');
@@ -66,7 +71,31 @@ export function createPostgresPayoutLedger(pool,{sessions,clock=Date.now,resolve
   return {created:2,ids,sourceHash:source.sourceHash};
  }
  function page(options={}){const limit=options.limit===undefined?50:Number(options.limit),before=options.before;if(!Number.isInteger(limit)||limit<1||limit>100||before!==undefined&&!id(before))throw fail('Use a limit from 1 to 100 and a valid cursor.',400,'PAYOUT_PAGE_INVALID');return {limit,before};}
- async function list(where,values,options){const {limit,before}=page(options);if(before){values.push(before);where.push('"_id"<$'+values.length);}values.push(limit+1);const rows=(await pool.query('SELECT * FROM asan_app.driverpayouts'+(where.length?' WHERE '+where.join(' AND '):'')+' ORDER BY "_id" DESC LIMIT $'+values.length,values)).rows;const more=rows.length>limit,data=rows.slice(0,limit).map(dto);return {success:true,count:data.length,data,nextCursor:more?data.at(-1)._id:null,locationAdjustments:[],locationAdjustmentsHeld:true};}
+ async function list(where,values,options){const {limit,before}=page(options);if(before){values.push(before);where.push('"_id"<$'+values.length);}values.push(limit+1);const rows=(await pool.query('SELECT * FROM asan_app.driverpayouts'+(where.length?' WHERE '+where.join(' AND '):'')+' ORDER BY "_id" DESC LIMIT $'+values.length,values)).rows;const more=rows.length>limit,visible=rows.slice(0,limit);
+  if(allowCashfreeLive&&visible.length){
+   const evidence=(await pool.query(`SELECT dp."_id",pay.provider AS "collectionProvider",
+    CASE WHEN pay.provider='razorpay' THEN 'legacy_review'
+     WHEN pay.provider='cashfree' AND EXISTS(
+      SELECT 1 FROM asan_app.cashfree_live_settlement_attestations a
+      JOIN asan_app.cashfree_live_capture_claims cap ON cap.intent_id=a.intent_id
+      WHERE a.intent_id=i.intent_id AND a.provider_order_id=pay."orderId" AND a.provider_payment_id=pay."paymentId"
+      AND a.amount_paise=i.amount_paise AND a.status='settled' AND a.settled_at>=cap.captured_at AND a.settled_at<=CURRENT_TIMESTAMP
+      AND a.net_amount_paise>=CASE WHEN (b.quote->>'distanceCharge') ~ '^[0-9]+([.][0-9]{1,2})?$'
+      THEN (b.quote->>'distanceCharge')::numeric*100 ELSE NULL END
+     ) THEN 'settled' ELSE 'awaiting_settlement' END AS "collectionSettlementStatus"
+    FROM asan_app.driverpayouts dp JOIN asan_app.bookings b ON b."_id"=dp."bookingId" AND dp."driverId"=b."assignedDriverId"
+    JOIN asan_app.bookingpayments pay ON pay."_id"=b."paymentId" AND pay."bookingId"=b."_id" AND pay."parentId"=b."parentId"
+    JOIN asan_app.booking_checkout_intents i ON i.booking_id=b."_id" AND i.parent_id=b."parentId" AND i.payment_id=pay."_id"
+      AND i.state='captured' AND i.driver_id=dp."driverId" AND i.provider_order_id=pay."orderId" AND i.provider_payment_id=pay."paymentId"
+      AND i.amount_paise=pay.amount*100 AND i.environment=pay.environment AND i.currency=pay.currency
+    WHERE dp."_id"=ANY($1::text[]) AND pay.status='PAID' AND pay."paidAt" IS NOT NULL AND pay.environment='production' AND pay.currency='INR'
+    AND (pay.provider='razorpay' OR(pay.provider='cashfree' AND EXISTS(
+     SELECT 1 FROM asan_app.cashfree_live_checkout_refs cf JOIN asan_app.cashfree_live_capture_claims cap ON cap.intent_id=cf.intent_id
+     WHERE cf.booking_intent_id=i.intent_id AND cf.environment='production' AND cap.provider_order_id=pay."orderId"
+     AND cap.provider_payment_id=pay."paymentId" AND cap.amount_paise=i.amount_paise)))`,[visible.map(r=>r._id)])).rows;
+   const byId=new Map(evidence.map(r=>[r._id,r]));for(const r of visible){const proof=byId.get(r._id);if(proof){r.collectionProvider=proof.collectionProvider;r.collectionSettlementStatus=proof.collectionSettlementStatus;}}
+  }
+  const data=visible.map(dto);return {success:true,count:data.length,data,nextCursor:more?data.at(-1)._id:null,locationAdjustments:[],locationAdjustmentsHeld:true};}
  async function listAdmin(token,options){await admin(token);return list([],[],options);}
  async function listDriver(token,options){const actor=await sessions.verifyAccess(token,{kind:'driver'});if(!actor.driverId)throw fail('Driver account is unavailable.',403);return list(['"driverId"=$1'],[actor.driverId],options);}
  async function recordPaid(token,payoutId,body={}){

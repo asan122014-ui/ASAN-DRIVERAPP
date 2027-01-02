@@ -47,11 +47,16 @@ export function preparePostgresFinance(pool,{auth,config,simpleRecords}){
     (disabled&&(live||config.testOnly===true||config.gateway||config.keyId))||
     (live&&(config.testOnly===true||!config.gateway))||
     (!disabled&&!live&&config?.testOnly!==true))throw new TypeError('Explicit payment mode and authentication required');
+ if((config.cashfreeSandboxGateway||config.cashfreeSandboxDefault)&&(config.testOnly!==true||environment!=='sandbox'||!config.gateway||config.manualWalletSandbox===true))throw new TypeError('Cashfree composition requires an isolated sandbox with legacy gateway');
+ if((config.cashfreeLiveGateway||config.cashfreeLiveDefault||config.cashfreeLiveReady)&&(!live||config.cashfreeLiveReady!==true||!config.cashfreeLiveGateway||config.cashfreeSandboxGateway||config.cashfreeSandboxDefault))throw new TypeError('Cashfree production requires verified dual-provider readiness');
+ const cashfreeOptions={cashfreeSandboxGateway:config.cashfreeSandboxGateway,cashfreeSandboxDefault:config.cashfreeSandboxDefault===true,cashfreeLiveGateway:config.cashfreeLiveGateway,cashfreeLiveDefault:config.cashfreeLiveDefault===true,cashfreeLiveReady:config.cashfreeLiveReady===true};
+ const allowCashfreeLive=!!config.cashfreeLiveGateway;
+ const allowCashfreeSandbox=!!config.cashfreeSandboxGateway;
  const {sessions}=auth,authApi={sessions,authenticate:sessions.verifyAccess};
- const billing=createPostgresBillingInvoices(pool,{sessions,clock:config.clock});
- const payouts=createPostgresPayoutLedger(pool,{sessions,clock:config.clock,resolveProof:config.resolvePayoutProof,paymentEnvironment:environment,restrictedPayoutWrites:live||disabled||config.manualWalletSandbox===true,restrictedCheckoutLocks:live});
+ const billing=createPostgresBillingInvoices(pool,{sessions,clock:config.clock,cashfreeSandboxReads:allowCashfreeSandbox||allowCashfreeLive});
+ const payouts=createPostgresPayoutLedger(pool,{sessions,clock:config.clock,resolveProof:config.resolvePayoutProof,paymentEnvironment:environment,restrictedPayoutWrites:live||disabled||config.manualWalletSandbox===true,restrictedCheckoutLocks:live,allowCashfreeSandbox,allowCashfreeLive});
  const manualWallet=createCaptainManualWithdrawals(pool,{sessions,paymentEnvironment:environment,clock:config.clock,enabled:(config.testOnly===true&&config.manualWalletSandbox===true&&!live&&!disabled)||(live&&config.manualWalletMode==='enabled'&&config.manualWalletProductionReady===true),
- readOnly:environment==='production'&&config.manualWalletMode==='read_only'&&config.manualWalletProductionReady===true,productionReady:config.manualWalletProductionReady===true,
+ readOnly:environment==='production'&&config.manualWalletMode==='read_only'&&config.manualWalletProductionReady===true,productionReady:config.manualWalletProductionReady===true,allowCashfreeLive:allowCashfreeLive&&config.manualWalletProductionReady===true,
  onDone:async(c,row)=>{const driver=(await c.query('SELECT "driverId" FROM asan_app.drivers WHERE "_id"=$1',[row.driver_id])).rows[0];
  if(!driver?.driverId)throw Error('Withdrawal owner unavailable');
  await queueCaptainNotice(c,{driverRef:driver.driverId,key:'CAPTAIN_PAYOUT_PROCESSED',sourceId:createHash('sha256').update(row.id).digest('hex').slice(0,24),at:row.updated_at,detail:'Your manual withdrawal has been marked paid. View the recorded transfer reference in Payments.'});}});
@@ -61,8 +66,8 @@ export function preparePostgresFinance(pool,{auth,config,simpleRecords}){
  const keyId=config.keyId;
  const keyPattern=live?/^rzp_live_[A-Za-z0-9]+$/:/^rzp_test_[A-Za-z0-9]+$/;
  if(gateway&&!(typeof keyId==='string'&&keyPattern.test(keyId)))throw new TypeError('Payment key must match the selected mode');
- const common={...authApi,gateway,keyId,environment,clock:config.clock,restrictedCheckoutLocks:live};
- const finalizeCaptured=createBookingActivation({ensureBookingPayouts:payouts.ensureBookingPayouts,restrictedCheckoutLocks:live});
+ const common={...authApi,gateway,keyId,environment,clock:config.clock,restrictedCheckoutLocks:live,renewalGate:config.renewalGate===true,...cashfreeOptions};
+ const finalizeCaptured=createBookingActivation({ensureBookingPayouts:payouts.ensureBookingPayouts,restrictedCheckoutLocks:live,allowCashfreeSandbox,allowCashfreeLive});
  const checkout=gateway?createBookingCheckoutRouter(pool,{...common,finalizeCaptured,onCaptured:finalizeCaptured}):null;
  const invoiceCheckout=gateway?createInstituteInvoiceCheckoutRouter(pool,common):null;
  function mount(app) {
@@ -83,3 +88,4 @@ export function preparePostgresFinance(pool,{auth,config,simpleRecords}){
  }
  return Object.freeze({billing,payouts,checkout,invoiceCheckout,mount});
 }
+

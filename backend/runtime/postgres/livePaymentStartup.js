@@ -5,6 +5,7 @@ import {createPaymentSupervisor} from './paymentSupervisor.js';
 import {productionCaptureAcl} from './productionCaptureAcl.js';
 
 import {productionPaymentMode} from './productionPaymentMode.js';
+import {prepareCashfreeProductionStartup,combinePaymentSupervisors} from './cashfreeProductionStartup.js';
 
 // Prepare the live payment components before the HTTP server starts listening.
 // The caller mounts the raw-body webhook before JSON middleware and owns shutdown.
@@ -33,7 +34,8 @@ export async function prepareLivePaymentStartup(pool, env, {fetchImpl, superviso
     ELSE has_table_privilege(current_user,'asan_app.live_payment_webhook_inbox','SELECT')
       AND has_table_privilege(current_user,'asan_app.live_payment_webhook_inbox','INSERT')
       AND has_table_privilege(current_user,'asan_app.live_payment_webhook_inbox','UPDATE')
-  END AS inbox_ready`);
+  END AS inbox_ready,
+  to_regclass('asan_app.cashfree_live_checkout_refs') IS NOT NULL AS cashfree_refs_present`);
  if(state?.database!==database||state.tls!==true||state.inbox_ready!==true){
   throw new Error('Live payment database identity, TLS or webhook inbox grants failed verification');
  }
@@ -41,10 +43,12 @@ export async function prepareLivePaymentStartup(pool, env, {fetchImpl, superviso
  if(permissions.ready!==true)throw Object.assign(new Error('Live payment settlement permissions not verified'),{code:'SQL_PRODUCTION_CAPTURE_GRANTS_REQUIRED'});
  const gateway=createPostgresRazorpayLive({keyId,keySecret,fetchImpl});
  const recovery=createPaymentRecovery(pool,{liveEnabled:true,keyId,gateway,expectedAccountId});
+ const cashfree=await prepareCashfreeProductionStartup(pool,env,{legacyGateway:gateway,keyId,fetchImpl,supervisorOptions,refsPresent:state.cashfree_refs_present===true});
  return Object.freeze({
-  finance:Object.freeze({liveEnabled:true,keyId,gateway}),
+  finance:Object.freeze({liveEnabled:true,keyId,gateway,...cashfree?.finance}),
+  cashfreeWebhook:cashfree?Object.freeze({path:cashfree.webhookPath,router:cashfree.webhook}):undefined,
   webhookPath:'/api/webhooks/razorpay/live',
   webhook:createPaymentWebhookRouter(pool,{environment:'production',keyId,webhookSecret,expectedAccountId}),
-  supervisor:createPaymentSupervisor(recovery,supervisorOptions),
+  supervisor:combinePaymentSupervisors(createPaymentSupervisor(recovery,supervisorOptions),cashfree?.supervisor),
  });
 }

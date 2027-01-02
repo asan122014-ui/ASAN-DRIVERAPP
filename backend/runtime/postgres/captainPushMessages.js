@@ -221,6 +221,7 @@ const messages = [
     "general"
   ]
 ];
+messages.push(['CAPTAIN_RENEWAL_OFFER','Monthly Renewal Offer','A current customer’s ride is due for renewal. Accept or decline before the service period ends.','general']);
 const byKey = new Map(messages.map(([key,title,body,type])=>[key,Object.freeze({title,body,type})]));
 export const captainNotificationKeys=Object.freeze([...byKey.keys()]);
 const aliases=new Map([['BOOKING_PAID','CAPTAIN_BOOKING_PAYMENT_RECEIVED'],['BOOKING_COUPON_APPLIED','CAPTAIN_BOOKING_CONFIRMED']]);

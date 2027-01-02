@@ -21,7 +21,9 @@ import {mountStagingManagement} from './management.js';
 import {freshIdentityPresent} from './freshStageRuntime.js';
 import {freshAppStagingConfig,verifyFreshAppStagingDatabase} from './freshAppStaging.js';
 import {prepareLivePaymentStartup} from './livePaymentStartup.js';
+import {cashfreeProductionMode} from './cashfreeProductionStartup.js';
 import {productionPaymentMode} from './productionPaymentMode.js';
+import {renewalOfferMode,assertRenewalAcl,mountSchoolRenewals,createRenewalSupervisor} from '../../persistence/postgres/schoolRenewalOffers.js';
 import {manualWalletMode,assertManualWalletAcl} from './manualWalletAcl.js';
 import {getHealthStatus} from '../../services/healthStatus.js';
 import {assertDailyAttendanceAcl,mountDailyRideAttendance,createAttendanceSupervisor} from '../../persistence/postgres/dailyRideAttendance.js';
@@ -77,13 +79,13 @@ export async function startProductionPostgres(input,deps={}){
 
 async function startConfiguredStaging(config,{openPool=openNativePool,verifyDatabase=verifyNativeStagingDatabase,
  attachFeatures=attachPostgresFeatures,createHttpServer=createServer,preparePayments=prepareLivePaymentStartup,prepareInstituteEnrollmentDocuments}={}){
- let attendanceWorker,nearbyWorker;
+ let attendanceWorker,nearbyWorker,renewalWorker;
  let supervisor,parentFcmWorker,captainFcmWorker,captainRegistrationCleanup,websiteEnquiryWorker,schoolReviewWorker,schoolOfferExpiry,pool,server,bundle,io,trackingSockets,documentService,closePromise,ready=false;
  function close(){
   if(closePromise)return closePromise;
   closePromise=(async()=>{ready=false;
   const drained=supervisor?.stop();
-  const attendanceDrained=attendanceWorker?.stop();const nearbyDrained=nearbyWorker?.stop();
+  const attendanceDrained=attendanceWorker?.stop();const nearbyDrained=nearbyWorker?.stop();const renewalDrained=renewalWorker?.stop();
   const pushDrained=parentFcmWorker?.stop(),captainPushDrained=captainFcmWorker?.stop();
   const drainedCaptainRegistration=captainRegistrationCleanup?.stop();
   const drainedSchoolReview=schoolReviewWorker?.stop();
@@ -92,7 +94,7 @@ async function startConfiguredStaging(config,{openPool=openNativePool,verifyData
   if(io)await new Promise(resolve=>io.close(resolve));
   if(server?.listening)await new Promise(resolve=>{const deadline=setTimeout(()=>server.closeAllConnections(),10000);deadline.unref();server.close(()=>{clearTimeout(deadline);resolve();});server.closeIdleConnections();});
   await drained;
-  await attendanceDrained;await nearbyDrained;
+  await attendanceDrained;await nearbyDrained;await renewalDrained;
   await pushDrained;
   await captainPushDrained;
   await drainedSchoolReview;
@@ -108,7 +110,12 @@ async function startConfiguredStaging(config,{openPool=openNativePool,verifyData
   pool=await openPool(config.database);
   const verifiedDatabase=await verifyDatabase(pool,config.database);
   const requestedWallet=config.purpose==='production'?manualWalletMode(config.paymentEnv):'disabled';
-  const walletMigrated=['manual-wallet-23','school-renewals-24','cashfree-25'].includes(verifiedDatabase?.migrationState);
+  const renewalMigrated=['school-renewals-24','cashfree-25'].includes(verifiedDatabase?.migrationState);
+  if(config.purpose==='production'&&cashfreeProductionMode(config.paymentEnv)!=='disabled'&&(verifiedDatabase?.migrationState!=='cashfree-25'||config.paymentMode!=='live'))throw fail('SQL_CASHFREE_PINNED_MIGRATION_REQUIRED');
+  const walletMigrated=renewalMigrated||verifiedDatabase?.migrationState==='manual-wallet-23';
+  const renewalsEnabled=config.purpose==='production'&&renewalOfferMode(config.paymentEnv);
+  if(renewalsEnabled&&!renewalMigrated)throw fail('SQL_SCHOOL_RENEWAL_MIGRATION_REQUIRED');
+  if(renewalMigrated&&config.purpose==='production')await assertRenewalAcl(pool);
   // Once migration is present, history remains readable even when requests are shut off.
   if(requestedWallet!=='disabled'&&!walletMigrated)throw fail('SQL_MANUAL_WALLET_MIGRATION_REQUIRED');
   if(walletMigrated&&config.purpose==='production')await assertManualWalletAcl(pool);
@@ -146,6 +153,7 @@ async function startConfiguredStaging(config,{openPool=openNativePool,verifyData
   const nearbyDispatch=config.purpose==='production'&&nearbyDispatchMode(config.paymentEnv);
   let directSchoolOfferLedger=false;
   if(schoolOffers){const history=await assertSchoolOfferReleaseHistory(pool,{directSchoolOffers});directSchoolOfferLedger=['direct-school-offers-19','parent-child-deletion-20','daily-ride-attendance-21','nearby-captain-dispatch-22','manual-wallet-23','school-renewals-24','cashfree-25'].includes(history);const nearbyMigrationPresent=['nearby-captain-dispatch-22','manual-wallet-23','school-renewals-24','cashfree-25'].includes(history);if(nearbyDispatch&&!nearbyMigrationPresent)throw fail('SQL_NEARBY_DISPATCH_MIGRATION_REQUIRED');if(nearbyDispatch){if(!captainFcmWorker)throw fail('SQL_NEARBY_DISPATCH_FCM_REQUIRED');await assertNearbyDispatchAcl(pool);}await assertSchoolOfferReleaseAcl(pool,{directMigrationPresent:directSchoolOfferLedger});if(directSchoolOffers)await assertDirectCreationAcl(pool);}
+  if(renewalsEnabled&&(!parentFcmWorker||!captainFcmWorker))throw fail('SQL_SCHOOL_RENEWAL_FCM_REQUIRED');
   if(walletMode==='enabled'&&(config.paymentMode!=='live'||!captainFcmWorker))throw fail('SQL_MANUAL_WALLET_REQUIRES_LIVE_LEDGER_AND_CAPTAIN_FCM');
   const payments=config.purpose==='production'&&config.paymentMode==='live'?await preparePayments(pool,config.paymentEnv):null;
   const app=express();app.disable('x-powered-by');app.set('trust proxy',false);
@@ -180,6 +188,7 @@ async function startConfiguredStaging(config,{openPool=openNativePool,verifyData
   if(payments){
    if(supervisor)throw fail('SQL_MIXED_PAYMENT_MODE');
    app.use(payments.webhookPath,payments.webhook);
+   if(payments.cashfreeWebhook)app.use(payments.cashfreeWebhook.path,payments.cashfreeWebhook.router);
    supervisor=payments.supervisor;
   }
   // The SQL form budgets requests before the form's own bounded JSON parser.
@@ -210,8 +219,8 @@ async function startConfiguredStaging(config,{openPool=openNativePool,verifyData
   }
   const tracking=['isolated-staging','production'].includes(config.purpose)?config.tracking:undefined;
   const finance=config.purpose==='production'?{...(payments?.finance??{productionPaymentsDisabled:true}),
-   manualWalletMode:walletMode,manualWalletProductionReady:walletMigrated,
-   school:{routeEstimator:config.financeRouting?.school,directSchoolOffers,directSchoolOfferLedger,nearbyDispatch},
+   manualWalletMode:walletMode,manualWalletProductionReady:walletMigrated,renewalGate:renewalMigrated,
+   school:{routeEstimator:config.financeRouting?.school,directSchoolOffers,directSchoolOfferLedger,nearbyDispatch,renewalGate:renewalMigrated,renewalsEnabled},
    commute:{getRoute:config.financeRouting?.commute}}:undefined;
   const documentConfig=config.instituteEnrollmentDocuments;
   const documentsEnabled=config.purpose==='production'&&documentConfig?.enabled===true;
@@ -227,6 +236,7 @@ async function startConfiguredStaging(config,{openPool=openNativePool,verifyData
   }
   bundle=attachFeatures(app,pool,{auth,workers:config.workers,tracking,finance,parentNotificationReads,parentNotificationWrites,captainFcm:!!captainFcmWorker});
   if(!bundle.auth)throw fail('SQL_AUTHENTICATION_CONFIGURATION_REQUIRED');
+  if(renewalsEnabled){mountSchoolRenewals(app,pool,{sessions:bundle.auth.sessions,enabled:true});renewalWorker=createRenewalSupervisor(pool,{onError:code=>console.warn(code)});}
   if(config.dailyRideAttendance===true){
    if(config.purpose!=='production'||config.deploymentTarget!=='render'||!parentFcmWorker||!captainFcmWorker)throw fail('SQL_DAILY_ATTENDANCE_CONFIGURATION_INVALID');
    await assertDailyAttendanceAcl(pool);
@@ -271,7 +281,7 @@ async function startConfiguredStaging(config,{openPool=openNativePool,verifyData
   schoolReviewWorker?.start();
   websiteEnquiryWorker?.start();
   schoolOfferExpiry?.start();
-  attendanceWorker?.start();nearbyWorker?.start();
+  attendanceWorker?.start();nearbyWorker?.start();renewalWorker?.start();
   trackingSockets?.start();
   ready=true;
   return Object.freeze({address:server.address(),close,scope:config.purpose,productionReady:false});

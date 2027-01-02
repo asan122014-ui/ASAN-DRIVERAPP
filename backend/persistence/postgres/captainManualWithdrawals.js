@@ -25,6 +25,22 @@ const sourceSql=`SELECT p."_id" payout_id,p."sourceHash" source_hash,p.installme
  AND pay.status='PAID' AND pay.provider='razorpay' AND pay.environment=$2 AND pay.currency='INR' AND pay."paidAt" IS NOT NULL
  AND NOT EXISTS(SELECT 1 FROM asan_app.bookingpayments z WHERE z."bookingId"=b."_id" AND z.status IN ('REFUNDING','REFUNDED','REFUND_FAILED'))
  ORDER BY p."_id"`;
+// Both queries are server-owned constants. Cashfree is never available for
+// withdrawal until a separate bank-settlement attestation exactly binds the
+// capture; the runtime cannot write or forge settlement attestations.
+const cfCaptured=`pay.provider='cashfree' AND EXISTS(
+ SELECT 1 FROM asan_app.cashfree_live_checkout_refs cf JOIN asan_app.cashfree_live_capture_claims cap ON cap.intent_id=cf.intent_id
+ WHERE cf.booking_intent_id=i.intent_id AND cf.environment='production' AND cap.provider_order_id=pay."orderId"
+ AND cap.provider_payment_id=pay."paymentId" AND cap.amount_paise=i.amount_paise)`;
+const cfCleared=`EXISTS(
+ SELECT 1 FROM asan_app.cashfree_live_settlement_attestations a
+ JOIN asan_app.cashfree_live_capture_claims cap ON cap.intent_id=a.intent_id
+ WHERE a.intent_id=i.intent_id AND a.provider_order_id=pay."orderId" AND a.provider_payment_id=pay."paymentId"
+ AND a.amount_paise=i.amount_paise AND a.status='settled' AND a.settled_at>=cap.captured_at AND a.settled_at<=CURRENT_TIMESTAMP
+ AND a.net_amount_paise>=CASE WHEN (b.quote->>'distanceCharge') ~ '^[0-9]+([.][0-9]{1,2})?$'
+ THEN (b.quote->>'distanceCharge')::numeric*100 ELSE NULL END)`;
+const withCashfreeSql=sourceSql.replace("pay.provider='razorpay'",()=>`(pay.provider='razorpay' OR (${cfCaptured} AND ${cfCleared}))`);
+const pendingCashfreeSql=sourceSql.replace("pay.provider='razorpay'",()=>`(${cfCaptured} AND NOT ${cfCleared})`);
 function validated(row,now){
  try{
   const distance=payoutPaise(row.quote?.distanceCharge),total=payoutPaise(row.quote?.totalMonthly),amount=payoutPaise(row.amount),half=Math.floor((distance+1)/2);
@@ -36,9 +52,10 @@ function validated(row,now){
   return {...row,amountPaise:amount};
  } catch{return null;}
 }
-export function createCaptainManualWithdrawals(pool,{sessions,enabled=false,readOnly=false,productionReady=false,paymentEnvironment='sandbox',clock=Date.now,onDone=async()=>{}}={}){
+export function createCaptainManualWithdrawals(pool,{sessions,enabled=false,readOnly=false,productionReady=false,paymentEnvironment='sandbox',allowCashfreeLive=false,clock=Date.now,onDone=async()=>{}}={}){
  if(!sessions?.verifyAccess||!pool?.connect||!['sandbox','production'].includes(paymentEnvironment))throw TypeError('Explicit SQL session and payment mode required');
  // Never enable alongside a legacy manual payout writer or an automatic provider.
+ if(allowCashfreeLive&&(paymentEnvironment!=='production'||productionReady!==true))throw TypeError('Cashfree wallet requires verified production schema and bank evidence');
  if((enabled||readOnly)&&paymentEnvironment==='production'&&productionReady!==true)throw TypeError('Manual wallet requires explicit production database verification');
  const active=()=>{if(!enabled)throw fail('Manual withdrawals are not available yet.',503);};
  const now=()=>new Date(clock());
@@ -47,7 +64,7 @@ export function createCaptainManualWithdrawals(pool,{sessions,enabled=false,read
  async function admin(token,c){const a=await sessions.verifyAccess(token,{kind:'admin'},c);if(a?.role!=='superadmin'||!a.id)throw fail('Super Admin access required.',403);return a;}
  async function lock(c,id){if(paymentEnvironment==='production'){const {rows:[r]}=await c.query('SELECT asan_app.lock_captain_manual_wallet($1) AS locked',[id]);if(r?.locked!==true)throw fail('Wallet lock unavailable.',503);return;}await c.query('INSERT INTO asan_app.captain_manual_wallet_locks(driver_id) VALUES($1) ON CONFLICT DO NOTHING',[id]);await c.query('SELECT driver_id FROM asan_app.captain_manual_wallet_locks WHERE driver_id=$1 FOR UPDATE',[id]);}
  async function rows(c,id,lockSources=false){
-  const source=(await c.query(sourceSql+(lockSources&&paymentEnvironment==='production'?' FOR SHARE OF b,pay,i':''),[id,paymentEnvironment])).rows.map(x=>validated(x,clock())).filter(Boolean);
+  const source=(await c.query((allowCashfreeLive?withCashfreeSql:sourceSql)+(lockSources&&paymentEnvironment==='production'?' FOR SHARE OF b,pay,i':''),[id,paymentEnvironment])).rows.map(x=>validated(x,clock())).filter(Boolean);
   const used=(await c.query(`SELECT a.payout_id,a.source_hash,w.status,a.amount_paise FROM asan_app.captain_manual_allocations a JOIN asan_app.captain_manual_withdrawals w ON w.id=a.request_id WHERE w.driver_id=$1 AND w.status IN ('requested','processing','done')`,[id])).rows;
   const byId=new Map(source.map(x=>[x.payout_id,x]));let review=byId.size!==source.length;
   for(const u of used){const s=byId.get(u.payout_id);if(!s||u.source_hash!==s.source_hash){review=true;continue;}s.used=(s.used||0)+integer(u.amount_paise);if(s.used>s.amountPaise)review=true;}
@@ -57,7 +74,8 @@ export function createCaptainManualWithdrawals(pool,{sessions,enabled=false,read
   const {source,review}=await rows(c,a._id);
   const totals=(await c.query(`SELECT COALESCE(sum(amount_paise) FILTER(WHERE status='done'),0) done,COALESCE(sum(amount_paise) FILTER(WHERE status IN ('requested','processing')),0) processing FROM asan_app.captain_manual_withdrawals WHERE driver_id=$1`,[a._id])).rows[0];
   const history=(await c.query('SELECT * FROM asan_app.captain_manual_withdrawals WHERE driver_id=$1 ORDER BY created_at DESC,id DESC LIMIT 50',[a._id])).rows;
-  return {enabled,ledgerAvailable:true,availablePaise:review||!enabled?0:sum(source,'available'),receivedPaise:integer(totals.done),processingPaise:integer(totals.processing),reconciliationRequired:review,requests:history.map(dto)};
+  const cashfreePending=allowCashfreeLive?(await c.query(pendingCashfreeSql,[a._id,paymentEnvironment])).rows.map(x=>validated(x,clock())).filter(Boolean):[];
+  return {enabled,ledgerAvailable:true,cashfreeAwaitingSettlementPaise:sum(cashfreePending,'amountPaise'),availablePaise:review||!enabled?0:sum(source,'available'),receivedPaise:integer(totals.done),processingPaise:integer(totals.processing),reconciliationRequired:review,requests:history.map(dto)};
  });}
  async function request(token,{amountPaise,requestKey}={}){active();if(!Number.isSafeInteger(amountPaise)||amountPaise<1||!uuid(requestKey))throw fail('Enter a valid withdrawal amount.',400);
   return tx(async c=>{const a=await driver(token,c);await lock(c,a._id);

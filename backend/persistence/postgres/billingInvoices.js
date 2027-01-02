@@ -25,14 +25,15 @@ const bearer=req=>{const match=/^Bearer\s+([^\s]+)$/i.exec(req.get('authorizatio
 const actorKind=token=>{const hint=jwt.decode(token);if(!hint||typeof hint!=='object'||!['parent','driver','admin','institute'].includes(hint.tokenType))throw fail('Sign in again.',401);return hint.tokenType;};
 
 /** Opt-in SQL billing reads and explicit fixed-fee batches. No providers or workers. */
-export function createPostgresBillingInvoices(pool,{sessions,clock=()=>new Date()}={}){
+export function createPostgresBillingInvoices(pool,{sessions,clock=()=>new Date(),cashfreeSandboxReads=false}={}){
  if(typeof pool?.query!=='function'||typeof pool?.connect!=='function'||typeof sessions?.verifyAccess!=='function')throw TypeError('An owned PostgreSQL pool and SQL session verifier are required');
  const invoiceRouter=express.Router(),instituteFinanceRouter=express.Router();
+ const visibleFields=cashfreeSandboxReads===true?[...invoiceFields,'cashfreeOrderId','cashfreePaymentId']:invoiceFields;
  const now=()=>{const date=new Date(clock());if(!Number.isFinite(+date))throw TypeError('Invalid billing clock');return date;};
  async function transaction(task){const client=await pool.connect();try{await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ');const result=await task(client);await client.query('COMMIT');return result;}catch(error){await client.query('ROLLBACK').catch(()=>{});throw error;}finally{client.release();}}
  async function authenticated(client,token,kind){return sessions.verifyAccess(token,{kind},client);}
  function invoice(row,{populateParent=false}={}){
-  const result=Object.fromEntries(invoiceFields.filter(k=>row[k]!==undefined).map(k=>[k,row[k]]));
+  const result=Object.fromEntries(visibleFields.filter(k=>row[k]!==undefined).map(k=>[k,row[k]]));
   for(const key of moneyFields)if(result[key]!=null)result[key]=invoiceMoneyRupees(result[key]);
   for(const key of ['completedDays','totalDistance','ratePerKm'])if(result[key]!=null){const n=Number(result[key]);if(!Number.isFinite(n)||n<0)throw moneyHold();result[key]=n;}
   result.totalAmountPaise=invoiceMoneyPaise(row.totalAmount).toString();
@@ -41,7 +42,7 @@ export function createPostgresBillingInvoices(pool,{sessions,clock=()=>new Date(
   result.isPaid=row.status==='Paid'&&row.paymentStatus==='Success';result.isOverdue=!['Paid','Cancelled'].includes(row.status)&&new Date(row.dueDate)<now();
   return result;
  }
- const joined=`SELECT ${invoiceFields.map(key=>'i."'+key+'"').join(',')},i."parentId",i."childId",jsonb_build_object('_id',p."_id",'name',p.name,'email',p.email,'phone',p.phone) AS "parentRef",jsonb_build_object('_id',c."_id",'name',c.name,'school',c.school,'grade',c.grade) AS "childRef" FROM asan_app.invoices i JOIN asan_app.parents p ON p."_id"=i."parentId" JOIN asan_app.children c ON c."_id"=i."childId"`;
+ const joined=`SELECT ${visibleFields.map(key=>'i."'+key+'"').join(',')},i."parentId",i."childId",jsonb_build_object('_id',p."_id",'name',p.name,'email',p.email,'phone',p.phone) AS "parentRef",jsonb_build_object('_id',c."_id",'name',c.name,'school',c.school,'grade',c.grade) AS "childRef" FROM asan_app.invoices i JOIN asan_app.parents p ON p."_id"=i."parentId" JOIN asan_app.children c ON c."_id"=i."childId"`;
  function tenantWhere(actor,values){values.push(actor.instituteId??null);return ` AND i."instituteId" IS NOT DISTINCT FROM $${values.length}::text`;}
  async function rows(client,where,values,query,populateParent){const {page,limit}=pageInput(query);const total=Number((await client.query('SELECT count(*)::text AS n FROM asan_app.invoices i WHERE '+where,values)).rows[0].n);if(!Number.isSafeInteger(total))throw fail('Invoice count requires review.',409);const result=(await client.query(joined+' WHERE '+where+' ORDER BY i."createdAt" DESC NULLS LAST,i."_id" DESC LIMIT $'+(values.length+1)+' OFFSET $'+(values.length+2),[...values,limit,(page-1)*limit])).rows;return {success:true,count:result.length,data:result.map(row=>invoice(row,{populateParent})),total,page,pages:Math.ceil(total/limit),limit};}
  async function listParentInvoices(token,parentId,query={}){id(parentId);return transaction(async c=>{const actor=await authenticated(c,token,'parent');if(actor.id!==parentId)throw fail('You cannot access another Parent\'s invoices.',403);const values=[parentId],where='i."parentId"=$1'+tenantWhere(actor,values);return rows(c,where,values,query,false);});}
@@ -100,3 +101,4 @@ export function createPostgresBillingInvoices(pool,{sessions,clock=()=>new Date(
  instituteFinanceRouter.get('/',handle(async(req,res)=>res.json(await instituteFinance(bearer(req),req.query))));
  return Object.freeze({invoiceRouter,instituteFinanceRouter,listParentInvoices,listDriverInvoices,listAdminInvoices,getInvoice,instituteFinance,generateCurrentInstituteFees});
 }
+

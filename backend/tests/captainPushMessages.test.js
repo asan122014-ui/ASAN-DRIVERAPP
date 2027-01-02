@@ -3,9 +3,9 @@ import assert from 'node:assert/strict';
 import {captainPushPreview,captainNotificationKeys} from '../runtime/postgres/captainPushMessages.js';
 import {createCaptainFcmSupervisor} from '../runtime/postgres/captainFcm.js';
 import {queueCaptainNotice} from '../persistence/postgres/captainNotices.js';
-test('40 distinct event previews, fallback excludes private input',()=>{
- assert.equal(captainNotificationKeys.length,40);
- assert.equal(new Set(captainNotificationKeys.map(key=>captainPushPreview(key).title)).size,40);
+test('41 distinct event previews, fallback excludes private input',()=>{
+ assert.equal(captainNotificationKeys.length,41);
+ assert.equal(new Set(captainNotificationKeys.map(key=>captainPushPreview(key).title)).size,41);
  for(const key of captainNotificationKeys){const n=captainPushPreview(key);assert.ok(n.title.length>0&&n.body.length>0);assert.ok(n.body.length<240);}
  assert.equal(captainPushPreview('BOOKING_PAID').title,'Booking Payment Received');
  assert.equal(captainPushPreview('BOOKING_COUPON_APPLIED').title,'Ride Booking Confirmed');

@@ -39,17 +39,24 @@ export async function queueBookingNotice(client,{booking,kind,recipient,now,avai
 // The caller owns a single transaction and has already locked current Parent,
 // eligible Captain, booking and payment, then written the verified capture.
 // A rejected/failed step rolls back the payment, service, payouts and outbox.
-export function createBookingActivation({ensureBookingPayouts,restrictedCheckoutLocks=false}={}) {
- if(typeof ensureBookingPayouts!=='function')throw new TypeError('Atomic payout schedule is required');
+export function createBookingActivation({ensureBookingPayouts,restrictedCheckoutLocks=false,allowCashfreeSandbox=false,allowCashfreeLive=false}={}) {
+ if(typeof ensureBookingPayouts!=='function'||allowCashfreeSandbox&&restrictedCheckoutLocks||allowCashfreeLive&&(!restrictedCheckoutLocks||allowCashfreeSandbox))throw new TypeError('Atomic payout schedule and explicit sandbox policy required');
  return async function finalizeCaptured(client,{booking,payment,actor,receipt,now}){
   now=new Date(now);
+  const cfMode=allowCashfreeLive?'production':allowCashfreeSandbox?'sandbox':null;
+  const cashfree=cfMode!==null&&payment?.provider==='cashfree'&&payment.environment===cfMode&&receipt?.provider==='cashfree'&&receipt.environment===cfMode&&/^\d{1,40}$/.test(receipt.id??'');
+  const prefix=cfMode==='production'?'cashfree_live_':'cashfree_sandbox_';
   if(!Number.isFinite(+now)||!booking||!payment||actor?._id!==booking.parentId||
      payment.bookingId!==booking._id||payment.parentId!==actor._id||
      booking.status!=='awaiting_payment'||booking.paidAt||booking.couponAppliedAt||!booking.assignedDriverId||
-     !/^pay_[A-Za-z0-9]+$/.test(receipt?.id??receipt?.paymentId??''))throw held();
+     !(cashfree||(/^pay_[A-Za-z0-9]+$/.test(receipt?.id??receipt?.paymentId??'')&&payment?.provider!=='cashfree')))throw held();
   const wallet=(await client.query(`SELECT "paymentId",status,"paidAt","orderId" FROM asan_app.bookingpayments
        WHERE "_id"=$1 AND "bookingId"=$2 AND "parentId"=$3 FOR UPDATE`,[payment._id,booking._id,actor._id])).rows[0];
   const confirmedId=receipt.id??receipt.paymentId;
+  if(cashfree){
+   const claim=(await client.query(`SELECT c.intent_id FROM asan_app.${prefix}capture_claims c JOIN asan_app.${prefix}checkout_refs r ON r.intent_id=c.intent_id JOIN asan_app.booking_checkout_intents i ON i.intent_id=r.booking_intent_id WHERE i.booking_id=$1 AND i.payment_id=$2 AND c.provider_order_id=$3 AND c.provider_payment_id=$4 AND c.account_ref=$5 AND c.amount_paise=i.amount_paise AND i.environment=$6 AND r.environment=$6`,[booking._id,payment._id,payment.orderId,confirmedId,receipt.accountRef,cfMode])).rows[0];
+   if(!claim)throw held();
+  }
   if(wallet?.status!=='PAID'||wallet.paymentId!==confirmedId||!wallet.paidAt||wallet.orderId!==payment.orderId)throw held();
   const parent=(await client.query(`SELECT "_id","driverId","driverIds","fcmTokens" FROM asan_app.parents
        WHERE "_id"=$1 AND "isActive"=true AND "deletedAt" IS NULL AND "accountSource"='individual' AND "instituteId" IS NULL FOR UPDATE`,[actor._id])).rows[0];
